@@ -1,4 +1,4 @@
-const CACHE = "personal-dashboard-v15";
+const CACHE = "personal-dashboard-v16";
 const SHELL = ["./", "./index.html", "./css/app.css", "./js/app.js", "./js/firebase-config.js", "./manifest.webmanifest", "./icons/icon.svg", "./icons/icon-192.png", "./icons/icon-512.png", "./data/feed.json"];
 /* The Firebase SDK itself must be cached too, or a cold start with no
    connection cannot even load Auth/Firestore to read the saved rentals.
@@ -18,7 +18,17 @@ self.addEventListener("install", (e) => {
   );
 });
 self.addEventListener("activate", (e) => {
-  e.waitUntil(caches.keys().then((keys) => Promise.all(keys.filter((k) => k !== CACHE).map((k) => caches.delete(k)))).then(() => self.clients.claim()));
+  e.waitUntil(
+    caches.keys()
+      // Charlotte shares this origin and Cache Storage. Only old Personal
+      // caches belong to this worker; deleting everything else used to
+      // wipe Charlotte's offline shell on every Personal update.
+      .then((keys) => Promise.all(
+        keys.filter((k) => k.startsWith("personal-dashboard-") && k !== CACHE)
+          .map((k) => caches.delete(k))
+      ))
+      .then(() => self.clients.claim())
+  );
 });
 self.addEventListener("fetch", (e) => {
   const url = new URL(e.request.url);
