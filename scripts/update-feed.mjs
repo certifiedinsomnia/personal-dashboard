@@ -43,15 +43,32 @@ for (const d of Array.isArray(data.deals) ? data.deals : []) {
   seen.add(key); seen.add(urlKey);
   (d.kind === "slow" ? slowDeals : deals).push(deal(d));
 }
+/* The Space export has no P/E, so carry the ratio already checked into the
+   current feed forward by symbol instead of wiping it on every refresh.
+   A fresh peRatio in the export wins when one ever appears. */
+const previousPe = new Map();
+try {
+  const previous = JSON.parse(readFileSync(new URL("../data/feed.json", import.meta.url), "utf8"));
+  for (const s of Array.isArray(previous.stockSnapshots) ? previous.stockSnapshots : []) {
+    if (Number.isFinite(Number(s.peRatio)) && Number(s.peRatio) > 0) {
+      previousPe.set(String(s.symbol || "").toUpperCase(), {
+        peRatio: Number(s.peRatio), peSource: text(s.peSource, 80), peAsOf: text(s.peAsOf, 40),
+      });
+    }
+  }
+} catch { /* first run or unreadable feed: no P/E to carry forward */ }
 const stockSnapshots = (Array.isArray(data.stocks) ? data.stocks : []).filter((s) => !s.error).map((s) => {
   const series = (s.history || []).map((h) => Number(h.close)).filter(Number.isFinite);
   if (Number.isFinite(Number(s.price))) series.push(Number(s.price));
   const changePct = Number.isFinite(Number(s.changePercent)) ? Number(s.changePercent) : null;
+  const pe = Number.isFinite(Number(s.peRatio)) && Number(s.peRatio) > 0
+    ? { peRatio: Number(s.peRatio), peSource: text(s.peSource, 80), peAsOf: text(s.peAsOf, 40) }
+    : previousPe.get(String(s.symbol || "").toUpperCase()) || {};
   return {
     symbol: text(s.symbol, 12), name: text(s.name, 80), price: Number(s.price) || null,
     changePct, trend: changePct >= 0 ? "up" : "down",
     sentiment: changePct >= 0 ? "Bullish" : "Bearish",
-    series: series.slice(-60), source: "Finnhub", note: text(s.name, 120),
+    series: series.slice(-60), ...pe, source: "Finnhub", note: text(s.name, 120),
     createdAt: text(s.asOf, 40), updatedAt: text(s.fetchedAt || s.asOf, 40),
   };
 });
