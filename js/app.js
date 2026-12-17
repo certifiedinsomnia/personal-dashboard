@@ -30,7 +30,7 @@ const TITLES = {
   deals: ["Deals", "Fast-moving deals worth a look"],
   slow: ["Slow Deals", "Slow watches, only deep prices"],
   stock: ["Stocks", "Trend and market sentiment"],
-  more: ["More", "Packages and Marketplace"],
+  more: ["More", "Packages, Marketplace, and settings"],
 };
 
 const state = { items: [], loans: [], deals: [], slowDeals: [], stocks: [], packages: [], marketplace: [], user: null };
@@ -50,22 +50,287 @@ function showSetup() {
       <p class="note">Step-by-step details are in README.md. Until the config is filled in, the app stays on this screen and shows no data.</p>
     </div>`);
 }
-function showSignIn(onClick, error = "") {
+function showSignIn(onClick, error = "", busy = false) {
   showGate(`
     <h1>Personal Dashboard</h1>
     <p class="muted">Sign in with your Gmail to continue. Only the owner email can view this data.</p>
     <div class="stack">
-      <button id="signInBtn" class="btn btn-primary btn-block" type="button">Sign in with Google</button>
+      <button id="signInBtn" class="btn btn-primary btn-block" type="button" ${busy ? "disabled" : ""}>${busy ? "Signing in..." : "Sign in with Google"}</button>
       ${error ? `<p class="note down">${esc(error)}</p>` : ""}
     </div>`);
   $("#signInBtn").addEventListener("click", onClick);
 }
+const authErrorText = (err) => {
+  const code = String(err?.code || "auth/unknown");
+  const msg = String(err?.message || "Sign-in failed.").replace(/^Firebase:\s*/, "").slice(0, 240);
+  return `Sign-in failed (${code}). ${msg}`;
+};
+const isMobileDevice = () =>
+  /iPhone|iPad|iPod|Android/i.test(navigator.userAgent) ||
+  (navigator.maxTouchPoints > 1 && /Macintosh/i.test(navigator.userAgent)) ||
+  window.matchMedia?.("(display-mode: standalone)").matches;
 function showDenied(email, onSignOut) {
   showGate(`
     <h1>Access denied</h1>
     <p class="muted">The account ${esc(email)} is not on the owner list for this dashboard.</p>
     <div class="stack"><button id="deniedOut" class="btn btn-block" type="button">Sign out</button></div>`);
   $("#deniedOut").addEventListener("click", onSignOut);
+}
+
+
+/* ---------- App Lock: Face ID (WebAuthn) / PIN, device-local only ----------
+   Biometrics never leave the device: only the public credential ID is stored.
+   The PIN is stored only as a salted PBKDF2-SHA256 hash. This is a device
+   lock on top of Google sign-in; Firestore rules remain the real boundary. */
+const LOCK_KEY = "pd_app_lock_v1";
+const LOCK_DISMISS_KEY = "pd_app_lock_dismissed";
+const PIN_ITERATIONS = 310000;
+let unlocked = false;
+let hiddenAt = 0;
+let enterAppFn = null;
+let stopDataFn = null;
+
+const b64 = (buf) => btoa(String.fromCharCode(...new Uint8Array(buf)));
+const unb64 = (str) => Uint8Array.from(atob(str), (c) => c.charCodeAt(0));
+const b64url = (buf) => b64(buf).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+const unb64url = (str) => unb64(str.replace(/-/g, "+").replace(/_/g, "/") + "=".repeat((4 - str.length % 4) % 4));
+
+function loadLock() {
+  try { const v = JSON.parse(localStorage.getItem(LOCK_KEY) || "null"); return v && v.v === 1 ? v : null; }
+  catch { return null; }
+}
+function saveLock(cfg) {
+  if (cfg) localStorage.setItem(LOCK_KEY, JSON.stringify(cfg));
+  else localStorage.removeItem(LOCK_KEY);
+}
+const lockEnabled = () => { const c = loadLock(); return !!(c && (c.pin || c.webauthn)); };
+
+async function pinHash(pin, saltBytes, iterations) {
+  const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(pin), "PBKDF2", false, ["deriveBits"]);
+  const bits = await crypto.subtle.deriveBits(
+    { name: "PBKDF2", hash: "SHA-256", salt: saltBytes, iterations }, key, 256);
+  return new Uint8Array(bits);
+}
+async function makePinRecord(pin) {
+  const salt = crypto.getRandomValues(new Uint8Array(16));
+  return { salt: b64(salt), hash: b64(await pinHash(pin, salt, PIN_ITERATIONS)), iter: PIN_ITERATIONS };
+}
+async function verifyPin(pin) {
+  const cfg = loadLock();
+  if (!cfg?.pin) return false;
+  const got = await pinHash(pin, unb64(cfg.pin.salt), cfg.pin.iter || PIN_ITERATIONS);
+  const want = unb64(cfg.pin.hash);
+  if (got.length !== want.length) return false;
+  let diff = 0;
+  for (let i = 0; i < got.length; i++) diff |= got[i] ^ want[i];
+  return diff === 0;
+}
+const WEAK_PINS = new Set(["000000","111111","123456","654321","121212","112233","123123","666666","888888","999999","012345","123321"]);
+function pinProblem(pin) {
+  if (!/^\d{6}$/.test(pin)) return "PIN must be exactly 6 digits.";
+  if (WEAK_PINS.has(pin) || /^(\d)\1{5}$/.test(pin)) return "That PIN is too easy to guess. Pick another one.";
+  return "";
+}
+
+const webauthnAvailable = () => !!(window.PublicKeyCredential && navigator.credentials?.create && navigator.credentials?.get);
+async function registerFaceId() {
+  if (!webauthnAvailable()) throw new Error("unsupported");
+  const cred = await navigator.credentials.create({ publicKey: {
+    challenge: crypto.getRandomValues(new Uint8Array(32)),
+    rp: { name: "Personal Dashboard" },
+    user: { id: crypto.getRandomValues(new Uint8Array(16)), name: "owner", displayName: "Owner" },
+    pubKeyCredParams: [{ type: "public-key", alg: -7 }, { type: "public-key", alg: -257 }],
+    authenticatorSelection: { authenticatorAttachment: "platform", userVerification: "required", residentKey: "preferred" },
+    attestation: "none",
+    timeout: 60000,
+  }});
+  if (!cred?.rawId) throw new Error("no-credential");
+  return b64url(cred.rawId);
+}
+async function verifyFaceId() {
+  const cfg = loadLock();
+  if (!cfg?.webauthn?.credId || !webauthnAvailable()) return false;
+  const assertion = await navigator.credentials.get({ publicKey: {
+    challenge: crypto.getRandomValues(new Uint8Array(32)),
+    allowCredentials: [{ type: "public-key", id: unb64url(cfg.webauthn.credId) }],
+    userVerification: "required",
+    timeout: 60000,
+  }});
+  return !!assertion;
+}
+
+function clearSensitiveDom() {
+  for (const k of ["items","loans","deals","slowDeals","stocks","packages","marketplace"]) state[k] = [];
+  $$(".tab-page").forEach((el) => { el.innerHTML = ""; });
+  const dlg = $("#sheet"); if (dlg.open) dlg.close();
+}
+function relock() {
+  if (!lockEnabled() || !state.user) return;
+  unlocked = false;
+  if (stopDataFn) stopDataFn();
+  clearSensitiveDom();
+  showLockScreen();
+}
+function showLockScreen(error = "") {
+  const cfg = loadLock() || {};
+  const waitMs = Math.max(0, (cfg.lockUntil || 0) - Date.now());
+  showGate(`
+    <h1>Locked</h1>
+    <p class="muted">Unlock to view your dashboard.</p>
+    <div class="stack">
+      ${cfg.webauthn ? `<button id="lockFaceBtn" class="btn btn-primary btn-block" type="button">Unlock with Face ID</button>` : ""}
+      ${cfg.pin ? `<form id="lockPinForm" class="form-grid">
+        <label>6-digit PIN<input id="lockPinInput" class="pin-input" type="password" inputmode="numeric" autocomplete="off"
+          pattern="[0-9]{6}" maxlength="6" ${waitMs ? "disabled" : ""}></label>
+        <button class="btn ${cfg.webauthn ? "" : "btn-primary"} btn-block" type="submit" ${waitMs ? "disabled" : ""}>Unlock with PIN</button>
+      </form>` : ""}
+      ${waitMs ? `<p class="note down">Too many wrong tries. Try again in ${Math.ceil(waitMs / 1000)}s, or use Face ID.</p>` : ""}
+      ${error ? `<p class="note down">${esc(error)}</p>` : ""}
+      <button id="lockEscapeBtn" class="btn btn-ghost btn-block" type="button">Sign out and use Google sign-in</button>
+      <p class="note">Signing out removes the app lock on this device. Your data stays in your account.</p>
+    </div>`);
+  const unlock = () => {
+    const c = loadLock(); if (c) { c.fails = 0; c.lockUntil = 0; saveLock(c); }
+    unlocked = true;
+    if (enterAppFn) enterAppFn();
+  };
+  $("#lockFaceBtn")?.addEventListener("click", async () => {
+    try { if (await verifyFaceId()) unlock(); else showLockScreen("Face ID did not verify. Try again or use your PIN."); }
+    catch { showLockScreen("Face ID was cancelled or unavailable. Use your PIN, or sign out and use Google sign-in."); }
+  });
+  $("#lockPinForm")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const pin = $("#lockPinInput").value.trim();
+    const c = loadLock() || {};
+    if ((c.lockUntil || 0) > Date.now()) { showLockScreen(); return; }
+    if (await verifyPin(pin)) { unlock(); return; }
+    c.fails = (c.fails || 0) + 1;
+    if (c.fails >= 5) c.lockUntil = Date.now() + Math.min(30 * 2 ** (c.fails - 5), 900) * 1000;
+    saveLock(c);
+    const delay = Math.min(1000 * 2 ** Math.min(c.fails, 4), 16000);
+    showLockScreen(`Wrong PIN.${c.fails >= 5 ? "" : ` ${5 - c.fails} tries before a temporary lock.`}`);
+    const input = $("#lockPinInput"), form = $("#lockPinForm");
+    if (input && form) {
+      input.disabled = true;
+      form.querySelector("button[type=submit]").disabled = true;
+      setTimeout(() => { if (!unlocked) showLockScreen(); }, delay);
+    }
+  });
+  $("#lockEscapeBtn").addEventListener("click", async () => {
+    saveLock(null); unlocked = false;
+    if (window.__pdSignOut) await window.__pdSignOut();
+  });
+  if (cfg.webauthn && !error) {
+    verifyFaceId().then((ok) => { if (ok && !unlocked) unlock(); }).catch(() => {});
+  }
+}
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) { hiddenAt = Date.now(); return; }
+  if (unlocked && lockEnabled() && hiddenAt && Date.now() - hiddenAt > 5 * 60 * 1000) relock();
+  hiddenAt = 0;
+});
+window.addEventListener("pagehide", () => { hiddenAt = Date.now(); });
+
+function appLockCard() {
+  const cfg = loadLock();
+  const on = lockEnabled();
+  const dismissed = localStorage.getItem(LOCK_DISMISS_KEY) === "1";
+  if (!on && dismissed) return `
+    <div class="section-head"><h2>App Lock</h2></div>
+    <article class="card"><p class="note">App Lock is off. Google sign-in stays on this device.</p>
+      <div class="row-actions"><button class="btn" type="button" data-lock="show">Set up App Lock</button></div></article>`;
+  const methods = [cfg?.webauthn ? "Face ID" : "", cfg?.pin ? "PIN" : ""].filter(Boolean).join(" + ");
+  return `
+    <div class="section-head"><h2>App Lock</h2>${on ? `<span class="badge brand">On · ${esc(methods)}</span>` : ""}</div>
+    <article class="card">
+      <p>${on ? "Opening the app asks for Face ID or your PIN first."
+               : "Add Face ID or a PIN so opening the app asks you first, without signing in to Google again."}</p>
+      <p class="note group mt6">The lock lives only on this device. Biometrics never leave your phone, and the PIN is stored only as a salted hash.</p>
+      <div class="row-actions">
+        ${webauthnAvailable() ? `<button class="btn ${cfg?.webauthn ? "" : "btn-primary"}" type="button" data-lock="faceid">${cfg?.webauthn ? "Re-register Face ID" : "Enable Face ID"}</button>` : ""}
+        <button class="btn ${!cfg?.pin && !webauthnAvailable() ? "btn-primary" : ""}" type="button" data-lock="pin">${cfg?.pin ? "Change PIN" : "Set PIN"}</button>
+        ${on ? `<button class="btn" type="button" data-lock="now">Lock now</button>
+                <button class="btn btn-danger" type="button" data-lock="off">Turn off</button>`
+             : `<button class="btn btn-ghost" type="button" data-lock="dismiss">Not now</button>`}
+      </div>
+    </article>`;
+}
+function pinSheet({ title, current = false, onDone }) {
+  const dlg = openSheet(title, `
+    <form id="pinSheetForm" class="form-grid">
+      ${current ? `<label>Current PIN<input name="currentPin" class="pin-input" type="password" inputmode="numeric" autocomplete="off" pattern="[0-9]{6}" maxlength="6" required></label>` : ""}
+      ${onDone ? `<label>New 6-digit PIN<input name="newPin" class="pin-input" type="password" inputmode="numeric" autocomplete="new-password" pattern="[0-9]{6}" maxlength="6" required></label>
+      <label>Confirm new PIN<input name="confirmPin" class="pin-input" type="password" inputmode="numeric" autocomplete="new-password" pattern="[0-9]{6}" maxlength="6" required></label>` : ""}
+      <p class="note down" id="pinSheetError" hidden></p>
+      <button class="btn btn-primary btn-block" type="submit">${onDone ? "Save PIN" : "Confirm"}</button>
+    </form>`);
+  $("#pinSheetForm", dlg).addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const fd = new FormData(e.target);
+    const err = (m) => { const el = $("#pinSheetError", dlg); el.textContent = m; el.hidden = false; };
+    if (current && !(await verifyPin(String(fd.get("currentPin") || "")))) { err("Current PIN is wrong."); return; }
+    if (onDone) {
+      const pin = String(fd.get("newPin") || "");
+      const problem = pinProblem(pin);
+      if (problem) { err(problem); return; }
+      if (pin !== String(fd.get("confirmPin") || "")) { err("PINs do not match."); return; }
+      await onDone(pin);
+    }
+    dlg.close(); renderAll();
+  });
+}
+async function confirmUnlock(actionLabel) {
+  const cfg = loadLock() || {};
+  if (cfg.webauthn) {
+    try { if (await verifyFaceId()) return true; } catch { /* fall through to PIN */ }
+  }
+  if (cfg.pin) {
+    return new Promise((resolve) => {
+      const dlg = openSheet(actionLabel, `
+        <form id="confirmPinForm" class="form-grid">
+          <label>Enter your PIN to continue<input name="pin" class="pin-input" type="password" inputmode="numeric" autocomplete="off" pattern="[0-9]{6}" maxlength="6" required></label>
+          <p class="note down" id="confirmPinError" hidden>Wrong PIN.</p>
+          <button class="btn btn-primary btn-block" type="submit">Confirm</button>
+        </form>`);
+      dlg.addEventListener("close", () => resolve(false), { once: true });
+      $("#confirmPinForm", dlg).addEventListener("submit", async (e) => {
+        e.preventDefault();
+        if (await verifyPin(String(new FormData(e.target).get("pin") || ""))) { dlg.close(); resolve(true); }
+        else $("#confirmPinError", dlg).hidden = false;
+      });
+    });
+  }
+  return false;
+}
+async function handleLockAction(action) {
+  if (action === "dismiss") { localStorage.setItem(LOCK_DISMISS_KEY, "1"); renderAll(); return; }
+  if (action === "show") { localStorage.removeItem(LOCK_DISMISS_KEY); renderAll(); return; }
+  if (action === "now") { relock(); return; }
+  if (action === "faceid") {
+    if (loadLock()?.webauthn && !(await confirmUnlock("Confirm to re-register Face ID"))) return;
+    try {
+      const credId = await registerFaceId();
+      const cfg = loadLock() || { v: 1, fails: 0, lockUntil: 0 };
+      cfg.webauthn = { credId }; saveLock(cfg);
+      localStorage.removeItem(LOCK_DISMISS_KEY);
+      toast("Face ID lock is on"); renderAll();
+    } catch { toast("Face ID setup was cancelled or is not available on this device."); }
+    return;
+  }
+  if (action === "pin") {
+    const hasPin = !!loadLock()?.pin;
+    pinSheet({ title: hasPin ? "Change PIN" : "Set PIN", current: hasPin, onDone: async (pin) => {
+      const cfg = loadLock() || { v: 1, fails: 0, lockUntil: 0 };
+      cfg.pin = await makePinRecord(pin); cfg.fails = 0; cfg.lockUntil = 0; saveLock(cfg);
+      localStorage.removeItem(LOCK_DISMISS_KEY);
+      toast("PIN lock is on");
+    }});
+    return;
+  }
+  if (action === "off") {
+    if (!(await confirmUnlock("Confirm to turn off App Lock"))) { toast("App Lock is still on."); return; }
+    saveLock(null); toast("App Lock is off"); renderAll();
+  }
 }
 
 /* ---------- Rendering helpers ---------- */
@@ -163,7 +428,7 @@ function renderLoans() {
     const loan = activeLoanFor(item.id);
     return `<article class="card">
       <div class="row"><h3>${esc(item.name)}</h3><span class="badge ${loan ? "warn" : "brand"}">${loan ? "On loan" : "Available"}</span></div>
-      ${item.note ? `<p class="note" class="group mt6">${esc(item.note)}</p>` : ""}
+      ${item.note ? `<p class="note group mt6">${esc(item.note)}</p>` : ""}
       <div class="row-actions">
         ${loan ? "" : `<button class="btn btn-primary" type="button" data-action="lend" data-id="${esc(item.id)}">Lend item</button>`}
         <button class="btn" type="button" data-action="edit-item" data-id="${esc(item.id)}">Edit</button>
@@ -182,20 +447,21 @@ function renderDeals(list, emptyText) {
   return list.length ? list.map(dealCard).join("") : emptyBox(emptyText);
 }
 function renderStock() {
-  const head = `<p class="note" class="mt6-10">Trend and bullish/bearish sentiment only. Not investment advice.</p>`;
+  const head = `<p class="note mt6-10">Trend and bullish/bearish sentiment only. Not investment advice.</p>`;
   return head + (state.stocks.length ? state.stocks.map(stockCard).join("") : emptyBox("No stock data yet. Snapshots will appear here once updated."));
 }
 function renderMore() {
   const pkg = state.packages.map((p) => `<article class="card"><div class="row"><h3>${esc(p.title || p.tracking || "Packages")}</h3><span class="badge">${esc(p.status || "")}</span></div>
-    <p class="note" class="group mt6">${esc(p.carrier || "")} ${esc(p.tracking || "")} · ${fmtTime(p.updatedAt || p.createdAt)}</p></article>`).join("");
+    <p class="note group mt6">${esc(p.carrier || "")} ${esc(p.tracking || "")} · ${fmtTime(p.updatedAt || p.createdAt)}</p></article>`).join("");
   const mkt = state.marketplace.map((m) => { const url = safeUrl(m.url); return `<article class="card"><div class="row"><h3>${esc(m.title || "Listing")}</h3><span class="badge">${esc(m.status || "")}</span></div>
-    <p class="note" class="group mt6">${money(m.price)} · ${fmtTime(m.updatedAt || m.createdAt)}</p>
+    <p class="note group mt6">${money(m.price)} · ${fmtTime(m.updatedAt || m.createdAt)}</p>
     ${url ? `<div class="row-actions"><a class="btn" href="${esc(url)}" target="_blank" rel="noopener noreferrer">Open listing</a></div>` : ""}</article>`; }).join("");
   return `
     <div class="section-head"><h2>Packages</h2></div>
     ${state.packages.length ? pkg : emptyBox("No packages posted yet.")}
     <div class="section-head"><h2>Marketplace</h2></div>
-    ${state.marketplace.length ? mkt : emptyBox("No Marketplace listings posted yet.")}`;
+    ${state.marketplace.length ? mkt : emptyBox("No Marketplace listings posted yet.")}
+    ${appLockCard()}`;
 }
 function renderAll() {
   const pages = { home: renderHome, loans: renderLoans, deals: () => renderDeals(state.deals, "No fast deals right now. New deals will appear here when they are worth a look."),
@@ -287,6 +553,8 @@ document.addEventListener("click", async (e) => {
   if (goto) { switchTab(goto.dataset.goto); return; }
   const nav = e.target.closest(".nav-btn");
   if (nav) { switchTab(nav.dataset.tab); return; }
+  const lockBtn = e.target.closest("[data-lock]");
+  if (lockBtn) { await handleLockAction(lockBtn.dataset.lock); return; }
   const btn = e.target.closest("[data-action]");
   if (!btn || !db) return;
   const { action, id } = btn.dataset;
@@ -328,21 +596,41 @@ async function boot() {
   const auth = authMod.getAuth(app);
   db = fsMod.getFirestore(app);
   const provider = new authMod.GoogleAuthProvider();
+  provider.setCustomParameters({ prompt: "select_account" });
   let unsubs = [];
+  let pendingAuthError = "";
+  // Complete a redirect sign-in (mobile flow) and surface the real error.
+  try { await authMod.getRedirectResult(auth); }
+  catch (err) { pendingAuthError = authErrorText(err); }
 
-  $("#signOutBtn").addEventListener("click", () => authMod.signOut(auth));
+  async function startSignIn() {
+    showSignIn(startSignIn, "", true);
+    try {
+      // iOS Safari/Chrome and installed PWAs block or break the auth popup
+      // before the account chooser appears, so mobile goes straight to
+      // redirect. Desktop keeps popup, with redirect as fallback.
+      if (isMobileDevice()) { await authMod.signInWithRedirect(auth, provider); return; }
+      await authMod.signInWithPopup(auth, provider);
+    } catch (err) {
+      const code = String(err?.code || "");
+      if (/popup|operation-not-supported|web-storage-unsupported|internal-error/.test(code)) {
+        try { await authMod.signInWithRedirect(auth, provider); return; }
+        catch (err2) { showSignIn(startSignIn, authErrorText(err2)); return; }
+      }
+      showSignIn(startSignIn, authErrorText(err));
+    }
+  }
+
+  window.__pdSignOut = () => authMod.signOut(auth);
+  $("#signOutBtn").addEventListener("click", () => { saveLock(null); unlocked = false; authMod.signOut(auth); });
 
   authMod.onAuthStateChanged(auth, (user) => {
     unsubs.forEach((u) => u()); unsubs = [];
     state.user = user;
     if (!user) {
-      showSignIn(async () => {
-        try { await authMod.signInWithPopup(auth, provider); }
-        catch (err) {
-          if (String(err?.code || "").includes("popup")) await authMod.signInWithRedirect(auth, provider);
-          else showSignIn(() => location.reload(), "Sign-in failed. Please try again.");
-        }
-      });
+      unlocked = false; enterAppFn = null; stopDataFn = null; clearSensitiveDom();
+      showSignIn(startSignIn, pendingAuthError);
+      pendingAuthError = "";
       return;
     }
     const email = String(user.email || "").toLowerCase();
@@ -350,13 +638,19 @@ async function boot() {
       showDenied(user.email || "", () => authMod.signOut(auth));
       return;
     }
-    $("#gate").hidden = true; $("#app").hidden = false;
-    renderAll(); switchTab("home");
-    unsubs = [
-      listen("items", "items"), listen("loans", "loans"), listen("deals", "deals"),
-      listen("slowDeals", "slowDeals"), listen("stockSnapshots", "stocks", "updatedAt"),
-      listen("packages", "packages"), listen("marketplace", "marketplace"),
-    ];
+    enterAppFn = () => {
+      $("#gate").hidden = true; $("#app").hidden = false;
+      renderAll(); switchTab("home");
+      unsubs.forEach((u) => u());
+      unsubs = [
+        listen("items", "items"), listen("loans", "loans"), listen("deals", "deals"),
+        listen("slowDeals", "slowDeals"), listen("stockSnapshots", "stocks", "updatedAt"),
+        listen("packages", "packages"), listen("marketplace", "marketplace"),
+      ];
+    };
+    stopDataFn = () => { unsubs.forEach((u) => u()); unsubs = []; };
+    if (lockEnabled() && !unlocked) { clearSensitiveDom(); showLockScreen(); }
+    else { unlocked = true; enterAppFn(); }
   });
 }
-boot().catch(() => showSetup());
+boot().catch((err) => showSignIn(() => location.reload(), authErrorText(err)));
