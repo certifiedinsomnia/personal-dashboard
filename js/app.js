@@ -49,7 +49,17 @@ const state = { items: [], loans: [], deals: [], slowDeals: [], stocks: [], pack
    source of truth: the feed only fills a tab whose collection is empty. */
 const dealsList = () => (state.deals.length ? state.deals : state.feed.deals);
 const slowDealsList = () => (state.slowDeals.length ? state.slowDeals : state.feed.slowDeals);
-const stocksList = () => (state.stocks.length ? state.stocks : state.feed.stocks);
+/* Firestore snapshots do not carry P/E yet, so borrow it from the public
+   feed by symbol rather than dropping the ratio when Firestore has data. */
+const stocksList = () => {
+  if (!state.stocks.length) return state.feed.stocks;
+  const feedBySymbol = new Map(state.feed.stocks.map((s) => [String(s.symbol || "").toUpperCase(), s]));
+  return state.stocks.map((s) => {
+    const feed = feedBySymbol.get(String(s.symbol || "").toUpperCase());
+    return feed && (s.peRatio === undefined || s.peRatio === null)
+      ? { ...s, peRatio: feed.peRatio, peSource: feed.peSource, peAsOf: feed.peAsOf } : s;
+  });
+};
 const feedText = (v, max) => String(v ?? "").slice(0, max);
 const feedNum = (v) => (Number.isFinite(Number(v)) && v !== null && v !== "" ? Number(v) : null);
 function sanitizeFeed(raw) {
@@ -65,6 +75,7 @@ function sanitizeFeed(raw) {
     price: feedNum(s?.price), changePct: feedNum(s?.changePct),
     trend: feedText(s?.trend, 10), sentiment: feedText(s?.sentiment, 20),
     series: (Array.isArray(s?.series) ? s.series : []).slice(0, 60).map(Number).filter(Number.isFinite),
+    peRatio: feedNum(s?.peRatio), peSource: feedText(s?.peSource, 80), peAsOf: feedText(s?.peAsOf, 40),
     source: feedText(s?.source, 80), note: feedText(s?.note, 500),
     createdAt: feedText(s?.createdAt, 40), updatedAt: feedText(s?.updatedAt, 40),
   });
@@ -579,17 +590,53 @@ function sparkline(series) {
 }
 function stockCard(s) {
   const chg = Number(s.changePct);
+  const pe = Number(s.peRatio);
+  const hasPe = Number.isFinite(pe) && pe > 0;
   const up = Number.isFinite(chg) ? chg >= 0 : String(s.trend || "").toLowerCase() === "up";
   const sentiment = String(s.sentiment || (up ? "Bullish" : "Bearish")).replace(/^Bull$/i, "Bullish").replace(/^Bear$/i, "Bearish");
   return `<article class="card">
     <div class="row"><h3>${esc(s.symbol || s.name || "Stock")}</h3><span class="badge ${up ? "up" : "down"}">${up ? "▲" : "▼"} ${esc(sentiment)}</span></div>
     <div class="group mt6">
-      <p><span class="price num">${money(s.price)}</span>${Number.isFinite(chg) ? ` <span class="${up ? "up" : "down"} num">${chg >= 0 ? "+" : ""}${chg.toFixed(2)}%</span>` : ""}</p>
+      <p><span class="price num">${money(s.price)}</span>${Number.isFinite(chg) ? ` <span class="${up ? "up" : "down"} num">${chg >= 0 ? "+" : ""}${chg.toFixed(2)}%</span>` : ""}${hasPe ? ` <span class="pe num">P/E ${pe.toFixed(1)}x</span>` : ""}</p>
       ${s.note ? `<p class="note">${esc(s.note)}</p>` : ""}
       <p class="note">${esc(s.source || "Source not listed")} · Updated ${fmtTime(s.updatedAt || s.createdAt)}</p>
+      ${hasPe && (s.peSource || s.peAsOf) ? `<p class="note">Trailing P/E: ${esc(s.peSource || "Source not listed")}${s.peAsOf ? ` · Checked ${esc(fmtDate(s.peAsOf))}` : ""}</p>` : ""}
     </div>
     ${sparkline(s.series)}
   </article>`;
+}
+/* Static reference content, so it ships in the app shell and stays readable
+   offline. Ranking: Dealogic global investment banking fees, Jan-Sep 2026
+   (data as of Oct 5, 2026). */
+const INVESTMENT_HOUSES = [
+  ["JPMorgan", "US", "Financing + corporate advisory"],
+  ["Goldman Sachs", "US", "M&A + capital raising"],
+  ["Morgan Stanley", "US", "Advisory + underwriting"],
+  ["BofA Securities", "US", "Corporate debt"],
+  ["Citi", "US", "Cross-border financing"],
+  ["Jefferies", "US", "Advisory + equity underwriting"],
+  ["Barclays", "UK", "Debt capital markets"],
+  ["Wells Fargo", "US", "Corporate lending"],
+  ["RBC Capital Markets", "Canada", "North American capital markets"],
+  ["Evercore", "US", "Independent strategic advisory"],
+];
+function stockReference() {
+  return `
+    <div class="section-head"><h2>How to read this</h2></div>
+    <article class="card"><div class="group">
+      <p><strong class="up">Bullish:</strong> prices and the trend are moving up, and the mood is optimistic. It describes the recent direction, not a promise that prices will keep rising.</p>
+      <p><strong class="down">Bearish:</strong> the trend is moving down, and investors are more cautious. It does not by itself mean something is a bargain or a bad buy.</p>
+      <p><strong>P/E:</strong> price compared with earnings. A P/E of 20x means investors pay about $20 for each $1 of yearly earnings. Higher usually means the market expects more growth, so it is pricier; lower is cheaper, but it can also signal slower growth or more risk.</p>
+      <p class="note">For an ETF, P/E is a weighted average of the companies inside it. Providers calculate it slightly differently, so the number can vary by source. This is background only, not investment advice.</p>
+    </div></article>
+    <div class="section-head"><h2>Top 10 investment houses</h2></div>
+    <p class="note mt6-10">Ranked by global investment banking fees, January-September 2026. Source: Dealogic, data as of October 5, 2026.</p>
+    <article class="card rank-list">
+      ${INVESTMENT_HOUSES.map(([name, country, strength], i) => `<div class="rank-row">
+        <span class="rank-num num">${i + 1}</span>
+        <div class="group"><h3>${esc(name)} <span class="muted">· ${esc(country)}</span></h3><p class="note">${esc(strength)}</p></div>
+      </div>`).join("")}
+    </article>`;
 }
 
 /* ---------- Pages ---------- */
@@ -635,9 +682,9 @@ function renderDeals(list, emptyText) {
   return feedUpdatedNote() + (list.length ? list.map(dealCard).join("") : emptyBox(emptyText));
 }
 function renderStock() {
-  const head = `<p class="note mt6-10">Trend and bullish/bearish sentiment only. Not investment advice.</p>` + feedUpdatedNote();
+  const head = feedUpdatedNote();
   const stocks = stocksList();
-  return head + (stocks.length ? stocks.map(stockCard).join("") : emptyBox("No stock data yet. Snapshots will appear here once updated."));
+  return head + (stocks.length ? stocks.map(stockCard).join("") : emptyBox("No stock data yet. Snapshots will appear here once updated.")) + stockReference();
 }
 function renderMore() {
   const pkg = state.packages.map((p) => `<article class="card"><div class="row"><h3>${esc(p.title || p.tracking || "Packages")}</h3><span class="badge">${esc(p.status || "")}</span></div>
