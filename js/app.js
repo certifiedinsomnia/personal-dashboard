@@ -597,7 +597,7 @@ function sparkline(series) {
   const min = Math.min(...nums), max = Math.max(...nums), span = max - min || 1;
   const pts = nums.map((n, i) => `${(i / (nums.length - 1)) * 100},${40 - ((n - min) / span) * 36}`).join(" ");
   const up = nums[nums.length - 1] >= nums[0];
-  return `<svg class="spark" viewBox="0 0 100 44" preserveAspectRatio="none" aria-hidden="true"><polyline points="${pts}" fill="none" stroke="${up ? "#166534" : "#B42318"}" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/></svg>`;
+  return `<svg class="spark" viewBox="0 0 100 44" preserveAspectRatio="none" aria-hidden="true"><polyline points="${pts}" fill="none" stroke="${up ? "#12733a" : "#cd0505"}" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/></svg>`;
 }
 function stockCard(s) {
   const chg = Number(s.changePct);
