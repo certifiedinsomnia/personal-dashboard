@@ -134,10 +134,12 @@ const cleanEmail = (v) => String(v || "").trim().toLowerCase();
 let db = null, fs = null; // firestore module
 
 /* ---------- Gate screens ---------- */
+const brandHead = (title = "Personal Dashboard") => `<div class="brand-head"><h1>${esc(title)}</h1></div>`;
 function showGate(html) { $("#gate").innerHTML = `<div class="gate-card">${html}</div>`; $("#gate").hidden = false; $("#app").hidden = true; }
 function showSetup() {
   showGate(`
-    <h1>Personal Dashboard</h1>
+    ${brandHead()}
+    <div class="gate-body">
     <p class="muted">The app is ready. It just needs your Firebase connection.</p>
     <div class="stack">
       <p>1. Create a Firebase project with your personal Gmail.</p>
@@ -145,6 +147,7 @@ function showSetup() {
       <p>3. Paste it into <code>js/firebase-config.js</code> and add your email to <code>ownerEmails</code>.</p>
       <p>4. Enable Google sign-in and Firestore, then paste the rules from <code>firestore.rules</code>.</p>
       <p class="note">Step-by-step details are in README.md. Until the config is filled in, the app stays on this screen and shows no data.</p>
+    </div>
     </div>`);
 }
 function showSignIn(handlers, error = "", busy = false, notice = "", emailOverride = "") {
@@ -153,7 +156,8 @@ function showSignIn(handlers, error = "", busy = false, notice = "", emailOverri
   const onPasteLink = typeof handlers === "function" ? null : handlers?.pasteLink;
   const savedEmail = cleanEmail(emailOverride || localStorage.getItem("pd_email_for_signin") || "");
   showGate(`
-    <h1>Personal Dashboard</h1>
+    ${brandHead()}
+    <div class="gate-body">
     <p class="muted">Owner sign-in opens the full dashboard. Renters sign in with the email on their rental to see only their own rentals.</p>
     <div class="stack">
       <button id="signInBtn" class="btn btn-primary btn-block" type="button" ${busy ? "disabled" : ""}>${busy ? "Signing in..." : "Sign in with Google"}</button>
@@ -169,6 +173,7 @@ function showSignIn(handlers, error = "", busy = false, notice = "", emailOverri
       </form>` : ""}
       ${notice ? `<p class="note">${esc(notice)}</p>` : ""}
       ${error ? `<p class="note down">${esc(error)}</p>` : ""}
+    </div>
     </div>`);
   $("#signInBtn").addEventListener("click", onGoogle);
   $("#emailLinkForm")?.addEventListener("submit", (e) => {
@@ -240,9 +245,12 @@ const isMobileDevice = () =>
   window.matchMedia?.("(display-mode: standalone)").matches;
 function showDenied(email, onSignOut) {
   showGate(`
-    <h1>Access denied</h1>
+    ${brandHead()}
+    <div class="gate-body">
+    <h2>Access denied</h2>
     <p class="muted">The account ${esc(email)} is not verified, so it cannot open the dashboard or a renter portal yet.</p>
-    <div class="stack"><button id="deniedOut" class="btn btn-block" type="button">Sign out</button></div>`);
+    <div class="stack"><button id="deniedOut" class="btn btn-block" type="button">Sign out</button></div>
+    </div>`);
   $("#deniedOut").addEventListener("click", onSignOut);
 }
 
@@ -345,7 +353,9 @@ function showLockScreen(error = "") {
   const cfg = loadLock() || {};
   const waitMs = Math.max(0, (cfg.lockUntil || 0) - Date.now());
   showGate(`
-    <h1>Locked</h1>
+    ${brandHead()}
+    <div class="gate-body">
+    <h2>Locked</h2>
     <p class="muted">Unlock to view your dashboard.</p>
     <div class="stack">
       ${cfg.webauthn ? `<button id="lockFaceBtn" class="btn btn-primary btn-block" type="button">Unlock with Face ID</button>` : ""}
@@ -358,6 +368,7 @@ function showLockScreen(error = "") {
       ${error ? `<p class="note down">${esc(error)}</p>` : ""}
       <button id="lockEscapeBtn" class="btn btn-ghost btn-block" type="button">Sign out and use Google sign-in</button>
       <p class="note">Signing out removes the app lock on this device. Your data stays in your account.</p>
+    </div>
     </div>`);
   const unlock = () => {
     const c = loadLock(); if (c) { c.fails = 0; c.lockUntil = 0; saveLock(c); }
@@ -586,7 +597,7 @@ function sparkline(series) {
   const min = Math.min(...nums), max = Math.max(...nums), span = max - min || 1;
   const pts = nums.map((n, i) => `${(i / (nums.length - 1)) * 100},${40 - ((n - min) / span) * 36}`).join(" ");
   const up = nums[nums.length - 1] >= nums[0];
-  return `<svg class="spark" viewBox="0 0 100 44" preserveAspectRatio="none" aria-hidden="true"><polyline points="${pts}" fill="none" stroke="${up ? "#1D6B45" : "#C2341F"}" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/></svg>`;
+  return `<svg class="spark" viewBox="0 0 100 44" preserveAspectRatio="none" aria-hidden="true"><polyline points="${pts}" fill="none" stroke="${up ? "#166534" : "#B42318"}" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/></svg>`;
 }
 function stockCard(s) {
   const chg = Number(s.changePct);
