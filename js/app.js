@@ -761,6 +761,41 @@ function itemForm(item = {}) {
     } catch { toast("Could not save. Please try again."); }
   });
 }
+/* The renter portal reads portalRentals, never the private loans
+   collection. Every rental create/edit/return/delete syncs a same-id
+   portal copy in the same writeBatch, so the two can't drift apart
+   (offline too: the batch queues as one commit). The copy carries only
+   what a renter may see; phone, notes and the Facebook name stay in
+   loans, and firestore.rules rejects a portal doc that contains them.
+   No renter email means no portal doc. */
+function portalDataFor(loan) {
+  const renterEmail = cleanEmail(loan.renterEmail);
+  if (!renterEmail) return null;
+  const returnedAt = loan.returnedAt ?? null;
+  return {
+    itemName: String(loan.itemName || itemName(loan.itemId) || "Item"),
+    renterEmail,
+    borrowedDate: String(loan.borrowedDate || ""),
+    dueDate: String(loan.dueDate || ""),
+    returnedAt,
+    status: returnedAt || loan.status === "returned" ? "returned" : "active",
+    deposit: loan.deposit ?? null,
+    rentalFee: loan.rentalFee ?? null,
+    // A Timestamp or string is kept; a pending serverTimestamp (null in
+    // the local snapshot) or a brand-new loan gets a fresh one.
+    createdAt: loan.createdAt && (typeof loan.createdAt === "string" || typeof loan.createdAt.toDate === "function")
+      ? loan.createdAt : fs.serverTimestamp(),
+    updatedAt: fs.serverTimestamp(),
+  };
+}
+function syncPortalDoc(batch, id, loan) {
+  const ref = fs.doc(db, "portalRentals", id);
+  const portal = portalDataFor(loan);
+  // Full set, not merge: clearing the email or a field can't leave a
+  // stale portal copy behind. Deleting a doc that never existed is fine.
+  if (portal) batch.set(ref, portal);
+  else batch.delete(ref);
+}
 function loanForm(loan = {}, presetItemId = "") {
   const today = localDateStr();
   const options = state.items.map((i) => `<option value="${esc(i.id)}" ${(loan.itemId || presetItemId) === i.id ? "selected" : ""}>${esc(i.name)}</option>`).join("");
@@ -798,8 +833,16 @@ function loanForm(loan = {}, presetItemId = "") {
     };
     if (!loan.id) { data.status = "active"; data.returnedAt = null; }
     try {
-      if (loan.id) await fs.updateDoc(fs.doc(db, "loans", loan.id), data);
-      else await fs.addDoc(fs.collection(db, "loans"), { ...data, createdAt: fs.serverTimestamp() });
+      const batch = fs.writeBatch(db);
+      if (loan.id) {
+        batch.update(fs.doc(db, "loans", loan.id), data);
+        syncPortalDoc(batch, loan.id, { ...loan, ...data });
+      } else {
+        const ref = fs.doc(fs.collection(db, "loans"));
+        batch.set(ref, { ...data, createdAt: fs.serverTimestamp() });
+        syncPortalDoc(batch, ref.id, data);
+      }
+      await batch.commit();
       dlg.close(); toast("Rental saved");
     } catch { toast("Could not save. Please try again."); }
   });
@@ -822,9 +865,23 @@ document.addEventListener("click", async (e) => {
     else if (action === "delete-item") { if (confirm("Delete this item?")) { await fs.deleteDoc(fs.doc(db, "items", id)); toast("Item deleted"); } }
     else if (action === "lend") loanForm({}, id);
     else if (action === "edit-loan") loanForm(state.loans.find((l) => l.id === id) || {});
-    else if (action === "delete-loan") { if (confirm("Delete this rental?")) { await fs.deleteDoc(fs.doc(db, "loans", id)); toast("Rental deleted"); } }
+    else if (action === "delete-loan") {
+      if (confirm("Delete this rental?")) {
+        const batch = fs.writeBatch(db);
+        batch.delete(fs.doc(db, "loans", id));
+        batch.delete(fs.doc(db, "portalRentals", id));
+        await batch.commit();
+        toast("Rental deleted");
+      }
+    }
     else if (action === "return-loan") {
-      await fs.updateDoc(fs.doc(db, "loans", id), { status: "returned", returnedAt: fs.serverTimestamp(), updatedAt: fs.serverTimestamp() });
+      const loan = state.loans.find((l) => l.id === id);
+      const batch = fs.writeBatch(db);
+      batch.update(fs.doc(db, "loans", id), { status: "returned", returnedAt: fs.serverTimestamp(), updatedAt: fs.serverTimestamp() });
+      // The rendered loan should always be in state; if it somehow isn't,
+      // leave the portal copy alone rather than guessing its contents.
+      if (loan) syncPortalDoc(batch, id, { ...loan, status: "returned", returnedAt: fs.serverTimestamp() });
+      await batch.commit();
       toast("Marked as returned");
     }
   } catch { toast("That did not go through. Please try again."); }
@@ -961,6 +1018,13 @@ async function boot() {
     if (state.hasPendingWrites && !confirm("Some changes have not synced yet. Signing out now will erase them from this device. Sign out anyway?")) return;
     if (stopDataFn) stopDataFn();
     clearSensitiveDom();
+    // Charlotte shares this origin and this Firebase Auth session, so
+    // signing out here signs out there too. Its cached trip copy and both
+    // apps' pending sign-in emails have to go with the session, or private
+    // trip data would stay on a device that is no longer signed in.
+    for (const key of ["charlotte_trip_data_cache_v1", "pd_email_for_signin", "charlotte_email_for_signin"]) {
+      try { localStorage.removeItem(key); } catch { /* storage unavailable */ }
+    }
     try { await authMod.signOut(auth); } catch { /* still wipe the local cache */ }
     // Wipe the Firestore IndexedDB cache so rentals/phone numbers do not
     // stay on a device that is no longer signed in, then reload to start
@@ -988,15 +1052,16 @@ async function boot() {
       return;
     }
     if (!ownerEmails.map((x) => x.toLowerCase()).includes(email)) {
-      // Renter portal: read-only, only loans whose renterEmail matches the
-      // verified sign-in email. No other collection is queried here, and
-      // Firestore rules enforce the same boundary server-side.
+      // Renter portal: read-only, only portalRentals docs whose renterEmail
+      // matches the verified sign-in email. The private loans collection is
+      // never queried here, and Firestore rules enforce the same boundary
+      // server-side (loans is owner-only, with no renter exception).
       state.role = "renter"; unlocked = false; enterAppFn = null;
       clearSensitiveDom();
       $("#gate").hidden = true; $("#app").hidden = false;
       $(".bottom-nav").hidden = true;
       renderAll(); switchTab("home");
-      const q = fs.query(fs.collection(db, "loans"), fs.where("renterEmail", "==", email), fs.limit(100));
+      const q = fs.query(fs.collection(db, "portalRentals"), fs.where("renterEmail", "==", email), fs.limit(100));
       unsubs = [fs.onSnapshot(q, { includeMetadataChanges: true }, (snap) => {
         state.myRentals = snap.docs.map((d) => ({ id: d.id, ...d.data() }))
           .sort((a, b) => String(b.borrowedDate || "").localeCompare(String(a.borrowedDate || "")));
