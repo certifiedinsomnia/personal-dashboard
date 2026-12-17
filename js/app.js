@@ -8,8 +8,15 @@ const safeUrl = (u) => { try { const x = new URL(String(u)); return x.protocol =
 const toDate = (v) => {
   if (!v) return null;
   if (typeof v.toDate === "function") return v.toDate();
+  // Date-only strings (yyyy-mm-dd, how rented/due dates are stored) must
+  // parse as local dates: new Date("2026-12-20") is UTC midnight, which
+  // displays as the previous day in California.
+  const m = typeof v === "string" && v.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (m) return new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
   const d = new Date(v); return Number.isNaN(d.getTime()) ? null : d;
 };
+const localDateStr = (d = new Date()) =>
+  `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 const fmtDate = (v) => { const d = toDate(v); return d ? d.toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" }) : "—"; };
 const fmtTime = (v) => { const d = toDate(v); return d ? d.toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }) : "—"; };
 const daysUntil = (v) => {
@@ -33,7 +40,47 @@ const TITLES = {
   more: ["More", "Packages, Marketplace, and settings"],
 };
 
-const state = { items: [], loans: [], deals: [], slowDeals: [], stocks: [], packages: [], marketplace: [], user: null, role: null, myRentals: [] };
+const state = { items: [], loans: [], deals: [], slowDeals: [], stocks: [], packages: [], marketplace: [], user: null, role: null, myRentals: [],
+  feed: { deals: [], slowDeals: [], stocks: [] } };
+/* Public feed fallback: data/feed.json ships with the static site and is
+   world-readable, so it may only ever carry public deal/stock listings,
+   never lending, phone, or personal thresholds. Firestore stays the
+   source of truth: the feed only fills a tab whose collection is empty. */
+const dealsList = () => (state.deals.length ? state.deals : state.feed.deals);
+const slowDealsList = () => (state.slowDeals.length ? state.slowDeals : state.feed.slowDeals);
+const stocksList = () => (state.stocks.length ? state.stocks : state.feed.stocks);
+const feedText = (v, max) => String(v ?? "").slice(0, max);
+const feedNum = (v) => (Number.isFinite(Number(v)) && v !== null && v !== "" ? Number(v) : null);
+function sanitizeFeed(raw) {
+  const deal = (d, i) => ({
+    id: `feed-${i}`, title: feedText(d?.title, 200), price: feedNum(d?.price),
+    originalPrice: feedNum(d?.originalPrice), discountPct: feedNum(d?.discountPct),
+    source: feedText(d?.source, 80), status: feedText(d?.status, 40),
+    url: safeUrl(d?.url), note: feedText(d?.note, 500),
+    createdAt: feedText(d?.createdAt, 40), updatedAt: feedText(d?.updatedAt, 40),
+  });
+  const stock = (s, i) => ({
+    id: `feed-stock-${i}`, symbol: feedText(s?.symbol, 12), name: feedText(s?.name, 80),
+    price: feedNum(s?.price), changePct: feedNum(s?.changePct),
+    trend: feedText(s?.trend, 10), sentiment: feedText(s?.sentiment, 20),
+    series: (Array.isArray(s?.series) ? s.series : []).slice(0, 60).map(Number).filter(Number.isFinite),
+    source: feedText(s?.source, 80), note: feedText(s?.note, 500),
+    createdAt: feedText(s?.createdAt, 40), updatedAt: feedText(s?.updatedAt, 40),
+  });
+  const list = (v, fn) => (Array.isArray(v) ? v.slice(0, 100).map(fn).filter((x) => x.title || x.symbol) : []);
+  return { deals: list(raw?.deals, deal), slowDeals: list(raw?.slowDeals, deal), stocks: list(raw?.stockSnapshots, stock) };
+}
+let feedLoaded = false;
+async function loadFeed() {
+  if (feedLoaded) return;
+  feedLoaded = true;
+  try {
+    const res = await fetch("data/feed.json", { cache: "no-store" });
+    if (!res.ok) return;
+    state.feed = sanitizeFeed(await res.json());
+    if (state.role === "owner" && unlocked) renderAll();
+  } catch { /* feed is optional; Firestore data still renders */ }
+}
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const cleanEmail = (v) => String(v || "").trim().toLowerCase();
 let db = null, fs = null; // firestore module
@@ -235,6 +282,7 @@ async function verifyFaceId() {
 
 function clearSensitiveDom() {
   for (const k of ["items","loans","deals","slowDeals","stocks","packages","marketplace","myRentals"]) state[k] = [];
+  state.feed = { deals: [], slowDeals: [], stocks: [] }; feedLoaded = false;
   $$(".tab-page").forEach((el) => { el.innerHTML = ""; });
   const dlg = $("#sheet"); if (dlg.open) dlg.close();
 }
@@ -298,12 +346,18 @@ function showLockScreen(error = "") {
     verifyFaceId().then((ok) => { if (ok && !unlocked) unlock(); }).catch(() => {});
   }
 }
-document.addEventListener("visibilitychange", () => {
-  if (document.hidden) { hiddenAt = Date.now(); return; }
+function checkRelock() {
   if (unlocked && lockEnabled() && hiddenAt && Date.now() - hiddenAt > 5 * 60 * 1000) relock();
   hiddenAt = 0;
+}
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) { hiddenAt = Date.now(); return; }
+  checkRelock();
 });
 window.addEventListener("pagehide", () => { hiddenAt = Date.now(); });
+// iOS Home Screen apps do not always fire visibilitychange on resume.
+window.addEventListener("pageshow", checkRelock);
+window.addEventListener("focus", checkRelock);
 
 function appLockCard() {
   const cfg = loadLock();
@@ -506,14 +560,14 @@ function renderHome() {
   const active = state.loans.filter((l) => !l.returnedAt && l.status !== "returned");
   const urgent = active.filter((l) => { const d = daysUntil(l.dueDate); return d !== null && d <= 2; })
     .sort((a, b) => daysUntil(a.dueDate) - daysUntil(b.dueDate));
-  const latestDeals = [...state.deals, ...state.slowDeals].slice(0, 3);
-  const movers = [...state.stocks].sort((a, b) => Math.abs(Number(b.changePct) || 0) - Math.abs(Number(a.changePct) || 0)).slice(0, 3);
+  const latestDeals = [...dealsList(), ...slowDealsList()].slice(0, 3);
+  const movers = [...stocksList()].sort((a, b) => Math.abs(Number(b.changePct) || 0) - Math.abs(Number(a.changePct) || 0)).slice(0, 3);
   return `
     <div class="card"><p class="note">Items out</p><p class="hero-num num">${active.length}</p>
       <p class="note">${urgent.length ? `${urgent.length} item(s) due soon or overdue` : "Nothing due soon"}</p></div>
     <div class="section-head"><h2>Due soon / overdue</h2><button class="btn btn-ghost" type="button" data-goto="loans">Rentals</button></div>
     ${urgent.length ? urgent.map(loanCard).join("") : emptyBox("Nothing is due soon.")}
-    <div class="section-head"><h2>Latest deals</h2><button class="btn btn-ghost" type="button" data-goto="deals">View deal</button></div>
+    <div class="section-head"><h2>Latest deals</h2><button class="btn btn-ghost" type="button" data-goto="deals">View deals</button></div>
     ${latestDeals.length ? latestDeals.map(dealCard).join("") : emptyBox("No deals posted yet.")}
     <div class="section-head"><h2>Top movers</h2><button class="btn btn-ghost" type="button" data-goto="stock">View stocks</button></div>
     ${movers.length ? movers.map(stockCard).join("") : emptyBox("No stock data yet.")}`;
@@ -545,7 +599,8 @@ function renderDeals(list, emptyText) {
 }
 function renderStock() {
   const head = `<p class="note mt6-10">Trend and bullish/bearish sentiment only. Not investment advice.</p>`;
-  return head + (state.stocks.length ? state.stocks.map(stockCard).join("") : emptyBox("No stock data yet. Snapshots will appear here once updated."));
+  const stocks = stocksList();
+  return head + (stocks.length ? stocks.map(stockCard).join("") : emptyBox("No stock data yet. Snapshots will appear here once updated."));
 }
 function renderMore() {
   const pkg = state.packages.map((p) => `<article class="card"><div class="row"><h3>${esc(p.title || p.tracking || "Packages")}</h3><span class="badge">${esc(p.status || "")}</span></div>
@@ -566,8 +621,8 @@ function renderAll() {
     $('[data-page="home"]').innerHTML = renderRenterPortal();
     return;
   }
-  const pages = { home: renderHome, loans: renderLoans, deals: () => renderDeals(state.deals, "No fast deals right now. New deals will appear here when they are worth a look."),
-    slow: () => renderDeals(state.slowDeals, "No slow deals right now. They only show up at a deep enough price."), stock: renderStock, more: renderMore };
+  const pages = { home: renderHome, loans: renderLoans, deals: () => renderDeals(dealsList(), "No fast deals right now. New deals will appear here when they are worth a look."),
+    slow: () => renderDeals(slowDealsList(), "No slow deals right now. They only show up at a deep enough price."), stock: renderStock, more: renderMore };
   for (const [key, fn] of Object.entries(pages)) $(`[data-page="${key}"]`).innerHTML = fn();
 }
 function switchTab(tab) {
@@ -591,7 +646,7 @@ function openSheet(title, bodyHtml) {
 }
 const field = (label, name, attrs = "", value = "") =>
   `<label>${esc(label)}<input name="${name}" value="${esc(value)}" ${attrs}></label>`;
-const dateVal = (v) => { const d = toDate(v); return d ? d.toISOString().slice(0, 10) : ""; };
+const dateVal = (v) => { const d = toDate(v); return d ? localDateStr(d) : ""; };
 
 function itemForm(item = {}) {
   const dlg = openSheet(item.id ? "Edit item" : "Add item", `
@@ -612,7 +667,7 @@ function itemForm(item = {}) {
   });
 }
 function loanForm(loan = {}, presetItemId = "") {
-  const today = new Date().toISOString().slice(0, 10);
+  const today = localDateStr();
   const options = state.items.map((i) => `<option value="${esc(i.id)}" ${(loan.itemId || presetItemId) === i.id ? "selected" : ""}>${esc(i.name)}</option>`).join("");
   const dlg = openSheet(loan.id ? "Edit rental" : "Rent out", `
     <form id="loanForm" class="form-grid">
@@ -835,6 +890,7 @@ async function boot() {
     enterAppFn = () => {
       $("#gate").hidden = true; $("#app").hidden = false;
       renderAll(); switchTab("home");
+      loadFeed();
       unsubs.forEach((u) => u());
       unsubs = [
         listen("items", "items"), listen("loans", "loans"), listen("deals", "deals"),
