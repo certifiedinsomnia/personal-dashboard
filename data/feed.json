@@ -281,7 +281,10 @@
       "source": "Finnhub",
       "note": "State Street SPDR S&P 500 ETF",
       "createdAt": "2026-12-17T05:10:10.000Z",
-      "updatedAt": "2026-12-17T05:10:48.784Z"
+      "updatedAt": "2026-12-17T05:10:48.784Z",
+      "peRatio": 21.27,
+      "peSource": "StockAnalysis",
+      "peAsOf": "2026-12-17"
     },
     {
       "symbol": "QQQ",
@@ -355,7 +358,10 @@
       "source": "Finnhub",
       "note": "Invesco QQQ Trust Series I",
       "createdAt": "2026-12-17T05:10:10.000Z",
-      "updatedAt": "2026-12-17T05:10:48.867Z"
+      "updatedAt": "2026-12-17T05:10:48.867Z",
+      "peRatio": 24.23,
+      "peSource": "StockAnalysis",
+      "peAsOf": "2026-12-17"
     },
     {
       "symbol": "IWM",
@@ -429,7 +435,10 @@
       "source": "Finnhub",
       "note": "iShares Russell 2000 ETF",
       "createdAt": "2026-12-17T05:10:10.000Z",
-      "updatedAt": "2026-12-17T05:10:49.125Z"
+      "updatedAt": "2026-12-17T05:10:49.125Z",
+      "peRatio": 14.79,
+      "peSource": "StockAnalysis",
+      "peAsOf": "2026-12-17"
     }
   ]
 }
