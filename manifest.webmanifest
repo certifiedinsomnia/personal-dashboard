@@ -1,0 +1,26 @@
+{
+  "background_color": "#F3F6F4",
+  "description": "Duy's personal dashboard: lending, deals, slow deals, and stocks.",
+  "display": "standalone",
+  "icons": [
+    {
+      "purpose": "any",
+      "sizes": "any",
+      "src": "icons/icon.svg",
+      "type": "image/svg+xml"
+    },
+    {
+      "purpose": "maskable",
+      "sizes": "any",
+      "src": "icons/icon.svg",
+      "type": "image/svg+xml"
+    }
+  ],
+  "lang": "en",
+  "name": "Personal Dashboard",
+  "orientation": "portrait",
+  "scope": "./",
+  "short_name": "Personal",
+  "start_url": "./index.html",
+  "theme_color": "#00463C"
+}
