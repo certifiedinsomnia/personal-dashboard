@@ -99,3 +99,6 @@ textarea{min-height:64px;resize:vertical}
   .nav-btn{font-size:9px;padding:8px 1px}
   .row-actions .btn{flex:1 1 auto}
 }
+
+/* App Lock */
+.pin-input{font-size:16px;letter-spacing:.35em;text-align:left}
