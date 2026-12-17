@@ -1,26 +1,21 @@
 {
-  "background_color": "#F3F6F4",
+  "name": "Personal Dashboard",
+  "short_name": "Personal",
+  "id": "./index.html",
   "description": "Duy's personal dashboard: rentals, deals, slow deals, and stocks.",
+  "lang": "en",
+  "start_url": "./index.html",
+  "scope": "./",
   "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#F3F6F4",
+  "theme_color": "#00463C",
   "icons": [
     {
-      "purpose": "any",
-      "sizes": "any",
       "src": "icons/icon.svg",
-      "type": "image/svg+xml"
-    },
-    {
-      "purpose": "maskable",
       "sizes": "any",
-      "src": "icons/icon.svg",
-      "type": "image/svg+xml"
+      "type": "image/svg+xml",
+      "purpose": "any"
     }
-  ],
-  "lang": "en",
-  "name": "Personal Dashboard",
-  "orientation": "portrait",
-  "scope": "./",
-  "short_name": "Personal",
-  "start_url": "./index.html",
-  "theme_color": "#00463C"
+  ]
 }
