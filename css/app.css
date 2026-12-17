@@ -103,3 +103,5 @@ textarea{min-height:64px;resize:vertical}
 
 /* App Lock */
 .pin-input{font-size:16px;letter-spacing:.35em;text-align:left}
+
+.offline-bar{font-size:10px;font-weight:700;color:var(--warn);background:var(--warn-tint);padding:6px 14px;text-align:left}
