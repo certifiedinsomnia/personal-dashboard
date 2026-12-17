@@ -26,14 +26,16 @@ function toast(msg) {
 
 const TITLES = {
   home: ["Overview", "What needs attention today"],
-  loans: ["Lending", "Who has your gear right now"],
+  loans: ["Rentals", "Who has your gear right now"],
   deals: ["Deals", "Fast-moving deals worth a look"],
   slow: ["Slow Deals", "Slow watches, only deep prices"],
   stock: ["Stocks", "Trend and market sentiment"],
   more: ["More", "Packages, Marketplace, and settings"],
 };
 
-const state = { items: [], loans: [], deals: [], slowDeals: [], stocks: [], packages: [], marketplace: [], user: null };
+const state = { items: [], loans: [], deals: [], slowDeals: [], stocks: [], packages: [], marketplace: [], user: null, role: null, myRentals: [] };
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const cleanEmail = (v) => String(v || "").trim().toLowerCase();
 let db = null, fs = null; // firestore module
 
 /* ---------- Gate screens ---------- */
@@ -50,15 +52,28 @@ function showSetup() {
       <p class="note">Step-by-step details are in README.md. Until the config is filled in, the app stays on this screen and shows no data.</p>
     </div>`);
 }
-function showSignIn(onClick, error = "", busy = false) {
+function showSignIn(handlers, error = "", busy = false, notice = "") {
+  const onGoogle = typeof handlers === "function" ? handlers : handlers?.google;
+  const onEmailLink = typeof handlers === "function" ? null : handlers?.emailLink;
+  const savedEmail = cleanEmail(localStorage.getItem("pd_email_for_signin") || "");
   showGate(`
     <h1>Personal Dashboard</h1>
-    <p class="muted">Sign in with your Gmail to continue. Only the owner email can view this data.</p>
+    <p class="muted">Owner sign-in opens the full dashboard. Renters sign in with the email on their rental to see only their own rentals.</p>
     <div class="stack">
       <button id="signInBtn" class="btn btn-primary btn-block" type="button" ${busy ? "disabled" : ""}>${busy ? "Signing in..." : "Sign in with Google"}</button>
+      ${onEmailLink ? `<form id="emailLinkForm" class="form-grid">
+        <label>Email for sign-in link<input id="emailLinkInput" type="email" inputmode="email" autocomplete="email" maxlength="160" value="${esc(savedEmail)}" placeholder="you@example.com" required></label>
+        <button class="btn btn-block" type="submit" ${busy ? "disabled" : ""}>Send sign-in link</button>
+        <p class="note">No password. We email you a one-time sign-in link.</p>
+      </form>` : ""}
+      ${notice ? `<p class="note">${esc(notice)}</p>` : ""}
       ${error ? `<p class="note down">${esc(error)}</p>` : ""}
     </div>`);
-  $("#signInBtn").addEventListener("click", onClick);
+  $("#signInBtn").addEventListener("click", onGoogle);
+  $("#emailLinkForm")?.addEventListener("submit", (e) => {
+    e.preventDefault();
+    onEmailLink(cleanEmail($("#emailLinkInput").value));
+  });
 }
 const authErrorText = (err) => {
   const code = String(err?.code || "auth/unknown");
@@ -72,7 +87,7 @@ const isMobileDevice = () =>
 function showDenied(email, onSignOut) {
   showGate(`
     <h1>Access denied</h1>
-    <p class="muted">The account ${esc(email)} is not on the owner list for this dashboard.</p>
+    <p class="muted">The account ${esc(email)} is not verified, so it cannot open the dashboard or a renter portal yet.</p>
     <div class="stack"><button id="deniedOut" class="btn btn-block" type="button">Sign out</button></div>`);
   $("#deniedOut").addEventListener("click", onSignOut);
 }
@@ -160,7 +175,7 @@ async function verifyFaceId() {
 }
 
 function clearSensitiveDom() {
-  for (const k of ["items","loans","deals","slowDeals","stocks","packages","marketplace"]) state[k] = [];
+  for (const k of ["items","loans","deals","slowDeals","stocks","packages","marketplace","myRentals"]) state[k] = [];
   $$(".tab-page").forEach((el) => { el.innerHTML = ""; });
   const dlg = $("#sheet"); if (dlg.open) dlg.close();
 }
@@ -341,7 +356,7 @@ function loanStatus(loan) {
   if (d !== null && d < 0) return { key: "overdue", label: `Overdue ${Math.abs(d)}d`, cls: "down" };
   if (d === 0) return { key: "due", label: "Due today", cls: "warn" };
   if (d !== null) return { key: "active", label: `Due in ${d}d`, cls: d <= 2 ? "warn" : "brand" };
-  return { key: "active", label: "On loan", cls: "brand" };
+  return { key: "active", label: "Rented out", cls: "brand" };
 }
 function itemName(id) { return state.items.find((i) => i.id === id)?.name || "Item"; }
 function activeLoanFor(itemId) { return state.loans.find((l) => l.itemId === itemId && !l.returnedAt && l.status !== "returned"); }
@@ -350,10 +365,11 @@ function loanCard(loan) {
   const st = loanStatus(loan);
   const phone = String(loan.phone || "").replace(/[^\d+]/g, "");
   return `<article class="card">
-    <div class="row"><h3>${esc(itemName(loan.itemId))}</h3><span class="badge ${st.cls}">${esc(st.label)}</span></div>
+    <div class="row"><h3>${esc(loan.itemName || itemName(loan.itemId))}</h3><span class="badge ${st.cls}">${esc(st.label)}</span></div>
     <div class="group mt6">
       <p>${esc(loan.borrowerName || "No name saved")}${loan.phone ? ` · <span class="num">${esc(loan.phone)}</span>` : ""}</p>
-      <p class="note">Lent ${fmtDate(loan.borrowedDate)} · Due ${fmtDate(loan.dueDate)}${loan.returnedAt ? ` · Returned ${fmtDate(loan.returnedAt)}` : ""}</p>
+      ${loan.renterEmail ? `<p class="note">Renter portal: ${esc(loan.renterEmail)}</p>` : ""}
+      <p class="note">Rented out ${fmtDate(loan.borrowedDate)} · Due ${fmtDate(loan.dueDate)}${loan.returnedAt ? ` · Returned ${fmtDate(loan.returnedAt)}` : ""}</p>
       ${(loan.deposit || loan.rentalFee) ? `<p class="note">Deposit ${money(loan.deposit)} · Rental fee ${money(loan.rentalFee)}</p>` : ""}
       ${loan.note ? `<p class="note">${esc(loan.note)}</p>` : ""}
     </div>
@@ -364,6 +380,28 @@ function loanCard(loan) {
       <button class="btn btn-danger" type="button" data-action="delete-loan" data-id="${esc(loan.id)}">Delete</button>
     </div>
   </article>`;
+}
+
+function renterCard(loan) {
+  const st = loanStatus(loan);
+  return `<article class="card">
+    <div class="row"><h3>${esc(loan.itemName || "Rental item")}</h3><span class="badge ${st.cls}">${esc(st.label)}</span></div>
+    <div class="group mt6">
+      <p class="note">Rented ${fmtDate(loan.borrowedDate)} · Due ${fmtDate(loan.dueDate)}${loan.returnedAt ? ` · Returned ${fmtDate(loan.returnedAt)}` : ""}</p>
+      ${(loan.deposit || loan.rentalFee) ? `<p class="note">Deposit ${money(loan.deposit)} · Rental fee ${money(loan.rentalFee)}</p>` : ""}
+    </div>
+  </article>`;
+}
+function renderRenterPortal() {
+  const active = state.myRentals.filter((l) => !l.returnedAt && l.status !== "returned");
+  const history = state.myRentals.filter((l) => l.returnedAt || l.status === "returned");
+  return `
+    <div class="card"><p class="note">Signed in as</p><p>${esc(state.user?.email || "")}</p>
+      <p class="note">You only see rentals linked to this email.</p></div>
+    <div class="section-head"><h2>Currently rented</h2></div>
+    ${active.length ? active.map(renterCard).join("") : emptyBox("Nothing is currently rented under this email.")}
+    <div class="section-head"><h2>History</h2></div>
+    ${history.length ? history.map(renterCard).join("") : emptyBox("No returned rentals yet.")}`;
 }
 
 function dealCard(d) {
@@ -414,7 +452,7 @@ function renderHome() {
   return `
     <div class="card"><p class="note">Items out</p><p class="hero-num num">${active.length}</p>
       <p class="note">${urgent.length ? `${urgent.length} item(s) due soon or overdue` : "Nothing due soon"}</p></div>
-    <div class="section-head"><h2>Due soon / overdue</h2><button class="btn btn-ghost" type="button" data-goto="loans">Lending</button></div>
+    <div class="section-head"><h2>Due soon / overdue</h2><button class="btn btn-ghost" type="button" data-goto="loans">Rentals</button></div>
     ${urgent.length ? urgent.map(loanCard).join("") : emptyBox("Nothing is due soon.")}
     <div class="section-head"><h2>Latest deals</h2><button class="btn btn-ghost" type="button" data-goto="deals">View deal</button></div>
     ${latestDeals.length ? latestDeals.map(dealCard).join("") : emptyBox("No deals posted yet.")}
@@ -427,10 +465,10 @@ function renderLoans() {
   const items = state.items.map((item) => {
     const loan = activeLoanFor(item.id);
     return `<article class="card">
-      <div class="row"><h3>${esc(item.name)}</h3><span class="badge ${loan ? "warn" : "brand"}">${loan ? "On loan" : "Available"}</span></div>
+      <div class="row"><h3>${esc(item.name)}</h3><span class="badge ${loan ? "warn" : "brand"}">${loan ? "Rented out" : "Available"}</span></div>
       ${item.note ? `<p class="note group mt6">${esc(item.note)}</p>` : ""}
       <div class="row-actions">
-        ${loan ? "" : `<button class="btn btn-primary" type="button" data-action="lend" data-id="${esc(item.id)}">Lend item</button>`}
+        ${loan ? "" : `<button class="btn btn-primary" type="button" data-action="lend" data-id="${esc(item.id)}">Rent out</button>`}
         <button class="btn" type="button" data-action="edit-item" data-id="${esc(item.id)}">Edit</button>
         <button class="btn btn-danger" type="button" data-action="delete-item" data-id="${esc(item.id)}">Delete</button>
       </div></article>`;
@@ -438,8 +476,8 @@ function renderLoans() {
   return `
     <div class="section-head"><h2>Your items</h2><button class="btn btn-primary" type="button" data-action="add-item">Add item</button></div>
     ${state.items.length ? items : emptyBox("No items yet. Tap Add item to log your first one.")}
-    <div class="section-head"><h2>On loan</h2></div>
-    ${active.length ? active.map(loanCard).join("") : emptyBox("Nothing is out on loan right now.")}
+    <div class="section-head"><h2>Rented out</h2></div>
+    ${active.length ? active.map(loanCard).join("") : emptyBox("Nothing is rented out right now.")}
     <div class="section-head"><h2>History</h2></div>
     ${history.length ? history.map(loanCard).join("") : emptyBox("No returns logged yet.")}`;
 }
@@ -464,15 +502,21 @@ function renderMore() {
     ${appLockCard()}`;
 }
 function renderAll() {
+  if (state.role === "renter") {
+    $$(".tab-page").forEach((el) => { el.innerHTML = ""; el.hidden = el.dataset.page !== "home"; });
+    $('[data-page="home"]').innerHTML = renderRenterPortal();
+    return;
+  }
   const pages = { home: renderHome, loans: renderLoans, deals: () => renderDeals(state.deals, "No fast deals right now. New deals will appear here when they are worth a look."),
     slow: () => renderDeals(state.slowDeals, "No slow deals right now. They only show up at a deep enough price."), stock: renderStock, more: renderMore };
   for (const [key, fn] of Object.entries(pages)) $(`[data-page="${key}"]`).innerHTML = fn();
 }
 function switchTab(tab) {
+  if (state.role === "renter") tab = "home";
   $$(".nav-btn").forEach((b) => b.classList.toggle("is-active", b.dataset.tab === tab));
   $$(".tab-page").forEach((p) => { p.hidden = p.dataset.page !== tab; });
-  $("#pageTitle").textContent = TITLES[tab][0];
-  $("#pageSub").textContent = TITLES[tab][1];
+  $("#pageTitle").textContent = state.role === "renter" ? "My Rentals" : TITLES[tab][0];
+  $("#pageSub").textContent = state.role === "renter" ? "Rentals linked to your email" : TITLES[tab][1];
   window.scrollTo({ top: 0 });
 }
 
@@ -511,13 +555,15 @@ function itemForm(item = {}) {
 function loanForm(loan = {}, presetItemId = "") {
   const today = new Date().toISOString().slice(0, 10);
   const options = state.items.map((i) => `<option value="${esc(i.id)}" ${(loan.itemId || presetItemId) === i.id ? "selected" : ""}>${esc(i.name)}</option>`).join("");
-  const dlg = openSheet(loan.id ? "Edit loan" : "Lend / rent out", `
+  const dlg = openSheet(loan.id ? "Edit rental" : "Rent out", `
     <form id="loanForm" class="form-grid">
       <label>Item<select name="itemId" required>${options}</select></label>
-      ${field("Borrower Facebook name", "borrowerName", "required maxlength=120", loan.borrowerName || "")}
+      ${field("Renter Facebook name", "borrowerName", "required maxlength=120", loan.borrowerName || "")}
+      ${field("Renter email (for portal)", "renterEmail", "type=email inputmode=email autocomplete=email maxlength=160 placeholder='renter@example.com'", loan.renterEmail || "")}
+      <p class="note">Optional. The renter signs in with this email to see only this rental.</p>
       ${field("Phone", "phone", "type=tel inputmode=tel maxlength=30", loan.phone || "")}
       <div class="two">
-        ${field("Lent date", "borrowedDate", "type=date required", dateVal(loan.borrowedDate) || today)}
+        ${field("Rented date", "borrowedDate", "type=date required", dateVal(loan.borrowedDate) || today)}
         ${field("Due date", "dueDate", "type=date required", dateVal(loan.dueDate))}
       </div>
       <div class="two">
@@ -525,14 +571,17 @@ function loanForm(loan = {}, presetItemId = "") {
         ${field("Rental fee ($)", "rentalFee", "type=number min=0 step=0.01 inputmode=decimal", loan.rentalFee ?? "")}
       </div>
       <label>Notes<textarea name="note" maxlength="500">${esc(loan.note || "")}</textarea></label>
-      <button class="btn btn-primary btn-block" type="submit">Save loan</button>
+      <button class="btn btn-primary btn-block" type="submit">Save rental</button>
     </form>`);
   $("#loanForm", dlg).addEventListener("submit", async (e) => {
     e.preventDefault();
     const fd = new FormData(e.target);
     const num = (n) => { const v = fd.get(n); return v === "" || v === null ? null : Number(v); };
+    const renterEmail = cleanEmail(fd.get("renterEmail"));
+    if (renterEmail && !EMAIL_RE.test(renterEmail)) { toast("Renter email looks invalid. Check it and save again."); return; }
+    const itemId = String(fd.get("itemId"));
     const data = {
-      itemId: String(fd.get("itemId")), borrowerName: String(fd.get("borrowerName")).trim(),
+      itemId, itemName: itemName(itemId), borrowerName: String(fd.get("borrowerName")).trim(), renterEmail,
       phone: String(fd.get("phone") || "").trim(),
       borrowedDate: String(fd.get("borrowedDate")), dueDate: String(fd.get("dueDate")),
       deposit: num("deposit"), rentalFee: num("rentalFee"),
@@ -542,7 +591,7 @@ function loanForm(loan = {}, presetItemId = "") {
     try {
       if (loan.id) await fs.updateDoc(fs.doc(db, "loans", loan.id), data);
       else await fs.addDoc(fs.collection(db, "loans"), { ...data, createdAt: fs.serverTimestamp() });
-      dlg.close(); toast("Loan saved");
+      dlg.close(); toast("Rental saved");
     } catch { toast("Could not save. Please try again."); }
   });
 }
@@ -554,9 +603,9 @@ document.addEventListener("click", async (e) => {
   const nav = e.target.closest(".nav-btn");
   if (nav) { switchTab(nav.dataset.tab); return; }
   const lockBtn = e.target.closest("[data-lock]");
-  if (lockBtn) { await handleLockAction(lockBtn.dataset.lock); return; }
+  if (lockBtn) { if (state.role === "owner") await handleLockAction(lockBtn.dataset.lock); return; }
   const btn = e.target.closest("[data-action]");
-  if (!btn || !db) return;
+  if (!btn || !db || state.role !== "owner") return;
   const { action, id } = btn.dataset;
   try {
     if (action === "add-item") itemForm();
@@ -564,7 +613,7 @@ document.addEventListener("click", async (e) => {
     else if (action === "delete-item") { if (confirm("Delete this item?")) { await fs.deleteDoc(fs.doc(db, "items", id)); toast("Item deleted"); } }
     else if (action === "lend") loanForm({}, id);
     else if (action === "edit-loan") loanForm(state.loans.find((l) => l.id === id) || {});
-    else if (action === "delete-loan") { if (confirm("Delete this loan?")) { await fs.deleteDoc(fs.doc(db, "loans", id)); toast("Loan deleted"); } }
+    else if (action === "delete-loan") { if (confirm("Delete this rental?")) { await fs.deleteDoc(fs.doc(db, "loans", id)); toast("Rental deleted"); } }
     else if (action === "return-loan") {
       await fs.updateDoc(fs.doc(db, "loans", id), { status: "returned", returnedAt: fs.serverTimestamp(), updatedAt: fs.serverTimestamp() });
       toast("Marked as returned");
@@ -596,18 +645,54 @@ async function boot() {
   const auth = authMod.getAuth(app);
   db = fsMod.getFirestore(app);
   const provider = new authMod.GoogleAuthProvider();
-  provider.setCustomParameters({
-    login_hint: "duy.vu@certifiedinsomnia.com",
-    hd: "certifiedinsomnia.com",
-  });
+  // No hd/login_hint restriction: renters may sign in with any Google
+  // account; Firestore rules decide what each verified email can read.
   let unsubs = [];
   let pendingAuthError = "";
+  // Complete an email-link sign-in when returning from the emailed link.
+  if (authMod.isSignInWithEmailLink(auth, window.location.href)) {
+    const saved = cleanEmail(localStorage.getItem("pd_email_for_signin") || "");
+    if (saved) {
+      try {
+        await authMod.signInWithEmailLink(auth, saved, window.location.href);
+        localStorage.removeItem("pd_email_for_signin");
+        history.replaceState(null, "", window.location.pathname);
+      } catch (err) { pendingAuthError = authErrorText(err); }
+    } else {
+      pendingAuthError = "Enter the same email the sign-in link was sent to, then tap Send sign-in link to finish.";
+    }
+  }
   // Complete a redirect sign-in (mobile flow) and surface the real error.
   try { await authMod.getRedirectResult(auth); }
-  catch (err) { pendingAuthError = authErrorText(err); }
+  catch (err) { pendingAuthError = pendingAuthError || authErrorText(err); }
 
+  const signInHandlers = { google: () => startSignIn(), emailLink: (email) => startEmailLink(email) };
+  async function startEmailLink(email) {
+    if (!EMAIL_RE.test(email)) { showSignIn(signInHandlers, "Enter a valid email address."); return; }
+    showSignIn(signInHandlers, "", true);
+    try {
+      if (authMod.isSignInWithEmailLink(auth, window.location.href)) {
+        await authMod.signInWithEmailLink(auth, email, window.location.href);
+        localStorage.removeItem("pd_email_for_signin");
+        history.replaceState(null, "", window.location.pathname);
+        return;
+      }
+      await authMod.sendSignInLinkToEmail(auth, email, {
+        url: "https://certifiedinsomnia.github.io/personal-dashboard/",
+        handleCodeInApp: true,
+      });
+      localStorage.setItem("pd_email_for_signin", email);
+      showSignIn(signInHandlers, "", false, `Sign-in link sent to ${email}. Open it on this device to finish signing in.`);
+    } catch (err) {
+      const code = String(err?.code || "");
+      const hint = /operation-not-allowed|unauthorized-continue-uri|invalid-continue-uri/.test(code)
+        ? " Email link sign-in may not be enabled yet in Firebase Authentication."
+        : "";
+      showSignIn(signInHandlers, authErrorText(err) + hint);
+    }
+  }
   async function startSignIn() {
-    showSignIn(startSignIn, "", true);
+    showSignIn(signInHandlers, "", true);
     try {
       // iOS Safari/Chrome and installed PWAs block or break the auth popup
       // before the account chooser appears, so mobile goes straight to
@@ -618,29 +703,51 @@ async function boot() {
       const code = String(err?.code || "");
       if (/popup|operation-not-supported|web-storage-unsupported|internal-error/.test(code)) {
         try { await authMod.signInWithRedirect(auth, provider); return; }
-        catch (err2) { showSignIn(startSignIn, authErrorText(err2)); return; }
+        catch (err2) { showSignIn(signInHandlers, authErrorText(err2)); return; }
       }
-      showSignIn(startSignIn, authErrorText(err));
+      showSignIn(signInHandlers, authErrorText(err));
     }
   }
 
   window.__pdSignOut = () => authMod.signOut(auth);
-  $("#signOutBtn").addEventListener("click", () => { saveLock(null); unlocked = false; authMod.signOut(auth); });
+  $("#signOutBtn").addEventListener("click", () => { if (state.role === "owner") saveLock(null); unlocked = false; authMod.signOut(auth); });
 
   authMod.onAuthStateChanged(auth, (user) => {
     unsubs.forEach((u) => u()); unsubs = [];
     state.user = user;
     if (!user) {
-      unlocked = false; enterAppFn = null; stopDataFn = null; clearSensitiveDom();
-      showSignIn(startSignIn, pendingAuthError);
+      unlocked = false; enterAppFn = null; stopDataFn = null; state.role = null; clearSensitiveDom();
+      $(".bottom-nav").hidden = false;
+      showSignIn(signInHandlers, pendingAuthError);
       pendingAuthError = "";
       return;
     }
-    const email = String(user.email || "").toLowerCase();
-    if (!user.emailVerified || !ownerEmails.map((x) => x.toLowerCase()).includes(email)) {
+    const email = cleanEmail(user.email);
+    if (!user.emailVerified || !email) {
+      state.role = null;
       showDenied(user.email || "", () => authMod.signOut(auth));
       return;
     }
+    if (!ownerEmails.map((x) => x.toLowerCase()).includes(email)) {
+      // Renter portal: read-only, only loans whose renterEmail matches the
+      // verified sign-in email. No other collection is queried here, and
+      // Firestore rules enforce the same boundary server-side.
+      state.role = "renter"; unlocked = false; enterAppFn = null;
+      clearSensitiveDom();
+      $("#gate").hidden = true; $("#app").hidden = false;
+      $(".bottom-nav").hidden = true;
+      renderAll(); switchTab("home");
+      const q = fs.query(fs.collection(db, "loans"), fs.where("renterEmail", "==", email), fs.limit(100));
+      unsubs = [fs.onSnapshot(q, (snap) => {
+        state.myRentals = snap.docs.map((d) => ({ id: d.id, ...d.data() }))
+          .sort((a, b) => String(b.borrowedDate || "").localeCompare(String(a.borrowedDate || "")));
+        renderAll();
+      }, () => toast("Could not load your rentals. Ask the owner to check the renter email on your rental."))];
+      stopDataFn = () => { unsubs.forEach((u) => u()); unsubs = []; };
+      return;
+    }
+    state.role = "owner";
+    $(".bottom-nav").hidden = false;
     enterAppFn = () => {
       $("#gate").hidden = true; $("#app").hidden = false;
       renderAll(); switchTab("home");
