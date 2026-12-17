@@ -596,7 +596,10 @@ async function boot() {
   const auth = authMod.getAuth(app);
   db = fsMod.getFirestore(app);
   const provider = new authMod.GoogleAuthProvider();
-  provider.setCustomParameters({ prompt: "select_account" });
+  provider.setCustomParameters({
+    login_hint: "duy.vu@certifiedinsomnia.com",
+    hd: "certifiedinsomnia.com",
+  });
   let unsubs = [];
   let pendingAuthError = "";
   // Complete a redirect sign-in (mobile flow) and surface the real error.
