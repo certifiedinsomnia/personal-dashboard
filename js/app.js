@@ -121,14 +121,21 @@ function updateConnectionBar() {
   const parts = [];
   if (isOffline()) parts.push("Offline · Showing saved data on this device");
   if (state.hasPendingWrites) parts.push("Changes will sync when you reconnect");
-  if (isOffline() && state.feedUpdatedAt) parts.push(`Deals & stocks last updated ${fmtTime(state.feedUpdatedAt)}`);
+  if (isOffline() && dataUpdatedAt()) parts.push(`Deals & stocks last updated ${fmtTime(dataUpdatedAt())}`);
   bar.textContent = parts.join(" · ");
   bar.hidden = parts.length === 0;
 }
 window.addEventListener("online", () => { feedLoaded = false; if (state.role === "owner") loadFeed(); updateConnectionBar(); });
 window.addEventListener("offline", updateConnectionBar);
-const feedUpdatedNote = () => state.feedUpdatedAt
-  ? `<p class="note mt6-10">${isOffline() || state.feedFromCache ? "Offline copy · " : ""}Last updated ${esc(fmtTime(state.feedUpdatedAt))}</p>` : "";
+/* Firestore is synced daily by the backend and wins over the static feed,
+   so the timestamp must come from whichever copy is actually on screen. */
+function dataUpdatedAt() {
+  const synced = [...state.deals, ...state.slowDeals, ...state.stocks]
+    .map((x) => x.syncedAt || x.feedUpdatedAt).filter(Boolean).sort();
+  return synced.length ? synced[synced.length - 1] : state.feedUpdatedAt;
+}
+const feedUpdatedNote = () => dataUpdatedAt()
+  ? `<p class="note mt6-10">${isOffline() ? "Offline copy · " : ""}Last updated ${esc(fmtTime(dataUpdatedAt()))}</p>` : "";
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const cleanEmail = (v) => String(v || "").trim().toLowerCase();
 let db = null, fs = null; // firestore module
