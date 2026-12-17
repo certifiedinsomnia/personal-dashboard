@@ -1,4 +1,4 @@
-const CACHE = "personal-dashboard-v8";
+const CACHE = "personal-dashboard-v9";
 const SHELL = ["./", "./index.html", "./css/app.css", "./js/app.js", "./js/firebase-config.js", "./manifest.webmanifest", "./icons/icon.svg"];
 const SHELL_PATHS = new Set(SHELL.map((p) => new URL(p, self.location.href).pathname));
 

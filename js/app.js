@@ -52,10 +52,11 @@ function showSetup() {
       <p class="note">Step-by-step details are in README.md. Until the config is filled in, the app stays on this screen and shows no data.</p>
     </div>`);
 }
-function showSignIn(handlers, error = "", busy = false, notice = "") {
+function showSignIn(handlers, error = "", busy = false, notice = "", emailOverride = "") {
   const onGoogle = typeof handlers === "function" ? handlers : handlers?.google;
   const onEmailLink = typeof handlers === "function" ? null : handlers?.emailLink;
-  const savedEmail = cleanEmail(localStorage.getItem("pd_email_for_signin") || "");
+  const onPasteLink = typeof handlers === "function" ? null : handlers?.pasteLink;
+  const savedEmail = cleanEmail(emailOverride || localStorage.getItem("pd_email_for_signin") || "");
   showGate(`
     <h1>Personal Dashboard</h1>
     <p class="muted">Owner sign-in opens the full dashboard. Renters sign in with the email on their rental to see only their own rentals.</p>
@@ -66,6 +67,11 @@ function showSignIn(handlers, error = "", busy = false, notice = "") {
         <button class="btn btn-block" type="submit" ${busy ? "disabled" : ""}>Send sign-in link</button>
         <p class="note">No password. We email you a one-time sign-in link.</p>
       </form>` : ""}
+      ${onPasteLink ? `<form id="pasteLinkForm" class="form-grid">
+        <label>Paste sign-in link<input id="pasteLinkInput" type="text" inputmode="url" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" maxlength="4096" placeholder="Paste the full link from your email" required></label>
+        <button class="btn btn-block" type="submit" ${busy ? "disabled" : ""}>Complete sign-in</button>
+        <p class="note">In the Home Screen app, request a sign-in link, copy it from your email, paste it here.</p>
+      </form>` : ""}
       ${notice ? `<p class="note">${esc(notice)}</p>` : ""}
       ${error ? `<p class="note down">${esc(error)}</p>` : ""}
     </div>`);
@@ -74,11 +80,64 @@ function showSignIn(handlers, error = "", busy = false, notice = "") {
     e.preventDefault();
     onEmailLink(cleanEmail($("#emailLinkInput").value));
   });
+  $("#pasteLinkForm")?.addEventListener("submit", (e) => {
+    e.preventDefault();
+    // The pasted link is passed straight to the auth handler. It is never
+    // rendered back into the page, logged, or stored.
+    onPasteLink(cleanEmail($("#emailLinkInput")?.value || ""), $("#pasteLinkInput").value);
+  });
 }
 const authErrorText = (err) => {
   const code = String(err?.code || "auth/unknown");
   const msg = String(err?.message || "Sign-in failed.").replace(/^Firebase:\s*/, "").slice(0, 240);
   return `Sign-in failed (${code}). ${msg}`;
+};
+const PASTED_LINK_ERROR = "That does not look like a Personal Dashboard sign-in link. Copy the full link from the email and paste it again.";
+function parsePastedSignInLink(raw) {
+  const text = String(raw || "").trim();
+  const match = text.match(/https:\/\/[^\s<>"']+/i);
+  if (!match) return null;
+  let url;
+  try { url = new URL(match[0].replace(/[.,;:!?)\]}]+$/, "")); } catch { return null; }
+  const authDomain = String(firebaseConfig.authDomain || "").toLowerCase();
+  if (
+    url.protocol !== "https:" ||
+    url.username || url.password ||
+    (url.port && url.port !== "443") ||
+    url.hostname.toLowerCase() !== authDomain ||
+    url.pathname !== "/__/auth/action" ||
+    url.searchParams.get("mode") !== "signIn" ||
+    !url.searchParams.get("oobCode")
+  ) return null;
+  const apiKey = url.searchParams.get("apiKey");
+  if (apiKey && apiKey !== firebaseConfig.apiKey) return null;
+  const continueUrl = url.searchParams.get("continueUrl");
+  if (continueUrl) {
+    let target;
+    try { target = new URL(continueUrl); } catch { return null; }
+    if (
+      target.protocol !== "https:" ||
+      target.hostname !== "certifiedinsomnia.github.io" ||
+      target.pathname !== "/personal-dashboard/"
+    ) return null;
+  }
+  return url;
+}
+const pastedLinkErrorText = (err) => {
+  const code = String(err?.code || "");
+  if (/invalid-action-code|expired-action-code/.test(code)) {
+    return "This sign-in link has expired or was already used. Request a new sign-in link, then copy the newest link from your email and paste it here. Do not tap the link first.";
+  }
+  if (/invalid-email|missing-email/.test(code)) {
+    return "Enter the same email the sign-in link was sent to, then paste the link again.";
+  }
+  if (/operation-not-allowed/.test(code)) {
+    return "Email link sign-in is not enabled yet in Firebase Authentication.";
+  }
+  if (/network-request-failed|too-many-requests/.test(code)) {
+    return `Sign-in could not reach Firebase (${code}). Check your connection, wait a moment, and try the same link again.`;
+  }
+  return authErrorText(err);
 };
 const isMobileDevice = () =>
   /iPhone|iPad|iPod|Android/i.test(navigator.userAgent) ||
@@ -659,16 +718,41 @@ async function boot() {
         history.replaceState(null, "", window.location.pathname);
       } catch (err) { pendingAuthError = authErrorText(err); }
     } else {
-      pendingAuthError = "Enter the same email the sign-in link was sent to, then tap Send sign-in link to finish.";
+      pendingAuthError = "Enter the same email the sign-in link was sent to, then tap Send sign-in link to finish. In the Home Screen app, copy the link from your email and paste it below instead of tapping it.";
     }
   }
   // Complete a redirect sign-in (mobile flow) and surface the real error.
   try { await authMod.getRedirectResult(auth); }
   catch (err) { pendingAuthError = pendingAuthError || authErrorText(err); }
 
-  const signInHandlers = { google: () => startSignIn(), emailLink: (email) => startEmailLink(email) };
+  const signInHandlers = {
+    google: () => startSignIn(),
+    emailLink: (email) => startEmailLink(email),
+    pasteLink: (email, link) => completePastedSignInLink(email, link),
+  };
+  async function completePastedSignInLink(emailInput, rawLink) {
+    const email = cleanEmail(emailInput || localStorage.getItem("pd_email_for_signin") || "");
+    if (!EMAIL_RE.test(email)) {
+      showSignIn(signInHandlers, "Enter the same email the sign-in link was sent to, then paste the link again.", false, "", emailInput);
+      return;
+    }
+    const link = parsePastedSignInLink(rawLink);
+    if (!link || !authMod.isSignInWithEmailLink(auth, link.href)) {
+      showSignIn(signInHandlers, PASTED_LINK_ERROR, false, "", email);
+      return;
+    }
+    showSignIn(signInHandlers, "", true, "", email);
+    try {
+      await authMod.signInWithEmailLink(auth, email, link.href);
+      localStorage.removeItem("pd_email_for_signin");
+      // onAuthStateChanged takes over from here: owner dashboard (with App
+      // Lock if enabled) or the renter portal, inside this same PWA.
+    } catch (err) {
+      showSignIn(signInHandlers, pastedLinkErrorText(err), false, "", email);
+    }
+  }
   async function startEmailLink(email) {
-    if (!EMAIL_RE.test(email)) { showSignIn(signInHandlers, "Enter a valid email address."); return; }
+    if (!EMAIL_RE.test(email)) { showSignIn(signInHandlers, "Enter a valid email address.", false, "", email); return; }
     showSignIn(signInHandlers, "", true);
     try {
       if (authMod.isSignInWithEmailLink(auth, window.location.href)) {
@@ -682,13 +766,13 @@ async function boot() {
         handleCodeInApp: true,
       });
       localStorage.setItem("pd_email_for_signin", email);
-      showSignIn(signInHandlers, "", false, `Sign-in link sent to ${email}. Open it on this device to finish signing in.`);
+      showSignIn(signInHandlers, "", false, `Sign-in link sent to ${email}. In the Home Screen app, copy the link from your email and paste it below. Do not tap the link first, or it will open in Chrome and be used up.`, email);
     } catch (err) {
       const code = String(err?.code || "");
       const hint = /operation-not-allowed|unauthorized-continue-uri|invalid-continue-uri/.test(code)
         ? " Email link sign-in may not be enabled yet in Firebase Authentication."
         : "";
-      showSignIn(signInHandlers, authErrorText(err) + hint);
+      showSignIn(signInHandlers, authErrorText(err) + hint, false, "", email);
     }
   }
   async function startSignIn() {
