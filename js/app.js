@@ -41,7 +41,8 @@ const TITLES = {
 };
 
 const state = { items: [], loans: [], deals: [], slowDeals: [], stocks: [], packages: [], marketplace: [], user: null, role: null, myRentals: [],
-  feed: { deals: [], slowDeals: [], stocks: [] } };
+  feed: { deals: [], slowDeals: [], stocks: [] }, feedUpdatedAt: null, feedFromCache: false,
+  firestoreFromCache: false, hasPendingWrites: false, lastSyncAt: null };
 /* Public feed fallback: data/feed.json ships with the static site and is
    world-readable, so it may only ever carry public deal/stock listings,
    never lending, phone, or personal thresholds. Firestore stays the
@@ -70,17 +71,53 @@ function sanitizeFeed(raw) {
   const list = (v, fn) => (Array.isArray(v) ? v.slice(0, 100).map(fn).filter((x) => x.title || x.symbol) : []);
   return { deals: list(raw?.deals, deal), slowDeals: list(raw?.slowDeals, deal), stocks: list(raw?.stockSnapshots, stock) };
 }
+/* The public feed is also kept on this device (localStorage + the service
+   worker cache), so Deals / Slow Deals / Stocks still show the most recent
+   copy when the connection drops instead of going blank. Only the sanitized
+   public listings are stored here, never rentals or phone numbers. */
+const FEED_CACHE_KEY = "pd_public_feed_v1";
+function applyFeed(raw, fromCache) {
+  state.feed = sanitizeFeed(raw);
+  state.feedUpdatedAt = typeof raw?.updatedAt === "string" ? raw.updatedAt : null;
+  state.feedFromCache = Boolean(fromCache);
+}
+function loadCachedFeed() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(FEED_CACHE_KEY) || "null");
+    if (raw) applyFeed(raw, true);
+  } catch { /* corrupt cache: the network copy will replace it */ }
+}
 let feedLoaded = false;
 async function loadFeed() {
   if (feedLoaded) return;
   feedLoaded = true;
+  loadCachedFeed(); // instant paint from this device, online or not
   try {
     const res = await fetch("data/feed.json", { cache: "no-store" });
-    if (!res.ok) return;
-    state.feed = sanitizeFeed(await res.json());
-    if (state.role === "owner" && unlocked) renderAll();
-  } catch { /* feed is optional; Firestore data still renders */ }
+    if (!res.ok) throw new Error("feed unavailable");
+    const raw = await res.json();
+    applyFeed(raw, false);
+    try { localStorage.setItem(FEED_CACHE_KEY, JSON.stringify(raw)); } catch { /* storage full: SW cache still has it */ }
+  } catch { /* offline: keep the saved copy loaded above */ }
+  if (state.role === "owner" && unlocked) renderAll();
+  updateConnectionBar();
 }
+/* ---------- Offline status ---------- */
+function isOffline() { return !navigator.onLine || state.firestoreFromCache; }
+function updateConnectionBar() {
+  const bar = $("#offlineBar");
+  if (!bar) return;
+  const parts = [];
+  if (isOffline()) parts.push("Offline · Showing saved data on this device");
+  if (state.hasPendingWrites) parts.push("Changes will sync when you reconnect");
+  if (isOffline() && state.feedUpdatedAt) parts.push(`Deals & stocks last updated ${fmtTime(state.feedUpdatedAt)}`);
+  bar.textContent = parts.join(" · ");
+  bar.hidden = parts.length === 0;
+}
+window.addEventListener("online", () => { feedLoaded = false; if (state.role === "owner") loadFeed(); updateConnectionBar(); });
+window.addEventListener("offline", updateConnectionBar);
+const feedUpdatedNote = () => state.feedUpdatedAt
+  ? `<p class="note mt6-10">${isOffline() || state.feedFromCache ? "Offline copy · " : ""}Last updated ${esc(fmtTime(state.feedUpdatedAt))}</p>` : "";
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const cleanEmail = (v) => String(v || "").trim().toLowerCase();
 let db = null, fs = null; // firestore module
@@ -595,10 +632,10 @@ function renderLoans() {
     ${history.length ? history.map(loanCard).join("") : emptyBox("No returns logged yet.")}`;
 }
 function renderDeals(list, emptyText) {
-  return list.length ? list.map(dealCard).join("") : emptyBox(emptyText);
+  return feedUpdatedNote() + (list.length ? list.map(dealCard).join("") : emptyBox(emptyText));
 }
 function renderStock() {
-  const head = `<p class="note mt6-10">Trend and bullish/bearish sentiment only. Not investment advice.</p>`;
+  const head = `<p class="note mt6-10">Trend and bullish/bearish sentiment only. Not investment advice.</p>` + feedUpdatedNote();
   const stocks = stocksList();
   return head + (stocks.length ? stocks.map(stockCard).join("") : emptyBox("No stock data yet. Snapshots will appear here once updated."));
 }
@@ -738,10 +775,13 @@ document.addEventListener("click", async (e) => {
 /* ---------- Data ---------- */
 function listen(collectionName, key, orderField = "createdAt") {
   const q = fs.query(fs.collection(db, collectionName), fs.orderBy(orderField, "desc"), fs.limit(100));
-  return fs.onSnapshot(q, (snap) => {
+  return fs.onSnapshot(q, { includeMetadataChanges: true }, (snap) => {
     state[key] = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
-    renderAll();
-  }, () => toast("Could not load data. Check the Firestore rules."));
+    state.firestoreFromCache = snap.metadata.fromCache;
+    state.hasPendingWrites = snap.metadata.hasPendingWrites || state.hasPendingWrites && snap.metadata.fromCache;
+    if (!snap.metadata.fromCache) { state.hasPendingWrites = snap.metadata.hasPendingWrites; state.lastSyncAt = new Date().toISOString(); }
+    renderAll(); updateConnectionBar();
+  }, () => { if (navigator.onLine) toast("Could not load data. Check the Firestore rules."); updateConnectionBar(); });
 }
 
 /* ---------- Boot ---------- */
@@ -757,7 +797,18 @@ async function boot() {
   fs = fsMod;
   const app = initializeApp(firebaseConfig);
   const auth = authMod.getAuth(app);
-  db = fsMod.getFirestore(app);
+  // Offline persistence (IndexedDB on this device): rentals already loaded
+  // stay readable with no connection, and writes made offline queue up and
+  // sync by themselves when the network returns. This cache only exists on
+  // a signed-in device; App Lock still gates the UI before any data shows,
+  // and signing out wipes the cache (see signOutAndClear below).
+  try {
+    db = fsMod.initializeFirestore(app, {
+      localCache: fsMod.persistentLocalCache({ tabManager: fsMod.persistentMultipleTabManager() }),
+    });
+  } catch {
+    db = fsMod.getFirestore(app); // private mode / old browser: online-only
+  }
   const provider = new authMod.GoogleAuthProvider();
   // No hd/login_hint restriction: renters may sign in with any Google
   // account; Firestore rules decide what each verified email can read.
@@ -848,8 +899,19 @@ async function boot() {
     }
   }
 
-  window.__pdSignOut = () => authMod.signOut(auth);
-  $("#signOutBtn").addEventListener("click", () => { if (state.role === "owner") saveLock(null); unlocked = false; authMod.signOut(auth); });
+  async function signOutAndClear() {
+    if (state.hasPendingWrites && !confirm("Some changes have not synced yet. Signing out now will erase them from this device. Sign out anyway?")) return;
+    if (stopDataFn) stopDataFn();
+    clearSensitiveDom();
+    try { await authMod.signOut(auth); } catch { /* still wipe the local cache */ }
+    // Wipe the Firestore IndexedDB cache so rentals/phone numbers do not
+    // stay on a device that is no longer signed in, then reload to start
+    // Firestore fresh. The public deals/stocks feed cache can stay.
+    try { await fsMod.terminate(db); await fsMod.clearIndexedDbPersistence(db); } catch { /* another tab may hold it; reload still signs out */ }
+    location.reload();
+  }
+  window.__pdSignOut = signOutAndClear;
+  $("#signOutBtn").addEventListener("click", () => { if (state.role === "owner") saveLock(null); unlocked = false; signOutAndClear(); });
 
   authMod.onAuthStateChanged(auth, (user) => {
     unsubs.forEach((u) => u()); unsubs = [];
@@ -864,7 +926,7 @@ async function boot() {
     const email = cleanEmail(user.email);
     if (!user.emailVerified || !email) {
       state.role = null;
-      showDenied(user.email || "", () => authMod.signOut(auth));
+      showDenied(user.email || "", signOutAndClear);
       return;
     }
     if (!ownerEmails.map((x) => x.toLowerCase()).includes(email)) {
@@ -877,11 +939,12 @@ async function boot() {
       $(".bottom-nav").hidden = true;
       renderAll(); switchTab("home");
       const q = fs.query(fs.collection(db, "loans"), fs.where("renterEmail", "==", email), fs.limit(100));
-      unsubs = [fs.onSnapshot(q, (snap) => {
+      unsubs = [fs.onSnapshot(q, { includeMetadataChanges: true }, (snap) => {
         state.myRentals = snap.docs.map((d) => ({ id: d.id, ...d.data() }))
           .sort((a, b) => String(b.borrowedDate || "").localeCompare(String(a.borrowedDate || "")));
-        renderAll();
-      }, () => toast("Could not load your rentals. Ask the owner to check the renter email on your rental."))];
+        state.firestoreFromCache = snap.metadata.fromCache;
+        renderAll(); updateConnectionBar();
+      }, () => { if (navigator.onLine) toast("Could not load your rentals. Ask the owner to check the renter email on your rental."); updateConnectionBar(); })];
       stopDataFn = () => { unsubs.forEach((u) => u()); unsubs = []; };
       return;
     }
