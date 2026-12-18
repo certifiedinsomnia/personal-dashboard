@@ -150,3 +150,11 @@ input:focus,select:focus,textarea:focus{border-color:var(--navy)}
   .main{padding-bottom:calc(128px + env(safe-area-inset-bottom))}
   .toast{bottom:calc(116px + env(safe-area-inset-bottom))}
 }
+
+/* Deal sort: two equal pills on one row. The labels are long, so the
+   buttons trade side padding for width and may wrap to two lines inside
+   the pill rather than truncating or shrinking past reading size. The
+   active sort is the navy pill, the same language as the active tab. */
+.sort-row{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:8px;margin:6px 0 10px}
+.sort-btn{padding:9px 8px;font-size:13.5px;line-height:1.2;min-height:44px;text-align:center;overflow-wrap:anywhere}
+.saving{color:var(--up);font-weight:700;font-size:13px}
