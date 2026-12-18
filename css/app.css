@@ -158,3 +158,10 @@ input:focus,select:focus,textarea:focus{border-color:var(--navy)}
 .sort-row{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:8px;margin:6px 0 10px}
 .sort-btn{padding:9px 8px;font-size:13.5px;line-height:1.2;min-height:44px;text-align:center;overflow-wrap:anywhere}
 .saving{color:var(--up);font-weight:700;font-size:13px}
+
+/* Stuck tasks on Overview */
+.stuck-counts{font-size:15px;margin-top:2px}
+.stuck-counts strong{color:var(--navy)}
+.stuck-card h3{font-size:14.5px}
+.stuck-unblock{color:var(--muted)}
+.stuck-unblock strong{color:var(--ink,var(--navy))}
