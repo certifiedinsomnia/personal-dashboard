@@ -69,6 +69,7 @@ function sanitizeFeed(raw) {
     source: feedText(d?.source, 80), status: feedText(d?.status, 40),
     url: safeUrl(d?.url), note: feedText(d?.note, 500),
     createdAt: feedText(d?.createdAt, 40), updatedAt: feedText(d?.updatedAt, 40),
+    lastSeenAt: feedText(d?.lastSeenAt, 40), expiresAt: feedText(d?.expiresAt, 40),
   });
   const stock = (s, i) => ({
     id: `feed-stock-${i}`, symbol: feedText(s?.symbol, 12), name: feedText(s?.name, 80),
@@ -583,15 +584,105 @@ function renderRenterPortal() {
     ${history.length ? history.map(renterCard).join("") : emptyBox("No returned rentals yet.")}`;
 }
 
+/* ---------- Deal savings, sorting, expiry ----------
+   Deals stay on the dashboard until something says they expired: the sync
+   merges instead of replacing, so a deal missing from one day's scan is
+   still here. The card therefore says when the price was last seen, and
+   anything carrying an expired status or a past expiry date never
+   renders, even from the static fallback feed. */
+const dealNum = (v) => (v === null || v === undefined || v === "" || !Number.isFinite(Number(v)) ? null : Number(v));
+const EXPIRED_STATUS = /\b(expired|deal (has )?ended|ended|sold out|out of stock|no longer available|unavailable)\b/i;
+/* A date-only expiry ("valid through December 27") means the deal is good
+   through the end of that day in California, since the seller almost
+   never states a timezone. A stated time is honoured as stated, with
+   California assumed when it carries no offset. */
+function laInstant(y, mo, d, h = 0, mi = 0, se = 0) {
+  let guess = Date.UTC(y, mo - 1, d, h, mi, se);
+  for (let i = 0; i < 2; i++) {
+    const parts = Object.fromEntries(new Intl.DateTimeFormat("en-US", {
+      timeZone: "America/Los_Angeles", hour12: false, year: "numeric", month: "2-digit",
+      day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit",
+    }).formatToParts(new Date(guess)).map((p) => [p.type, Number(p.value)]));
+    const seen = Date.UTC(parts.year, parts.month - 1, parts.day, parts.hour % 24, parts.minute, parts.second);
+    guess += Date.UTC(y, mo - 1, d, h, mi, se) - seen;
+  }
+  return guess;
+}
+function expiryTime(v) {
+  const s = String(v || "").trim(); if (!s) return null;
+  let m = s.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (m) return laInstant(+m[1], +m[2], +m[3], 23, 59, 59);
+  m = s.match(/^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2}))?$/);
+  if (m) return laInstant(+m[1], +m[2], +m[3], +m[4], +m[5], +(m[6] || 0));
+  const d = new Date(s); return Number.isNaN(d.getTime()) ? null : d.getTime();
+}
+function dealExpired(d, now = Date.now()) {
+  if (EXPIRED_STATUS.test(String(d?.status || ""))) return true;
+  const end = expiryTime(d?.expiresAt);
+  return end !== null && end < now;
+}
+const expiryLabel = (d) => !d.expiresAt ? ""
+  : `Expires ${/^\d{4}-\d{2}-\d{2}$/.test(d.expiresAt) ? fmtDate(d.expiresAt) : fmtTime(new Date(expiryTime(d.expiresAt)))}`;
+const liveDeals = (list) => (Array.isArray(list) ? list.filter((d) => !dealExpired(d)) : []);
+/* Saving % trusts discountPct first, then the two prices. Saving $ is
+   original minus sale, derived from the percent only when the original
+   price is missing. Zero, negative and self-contradicting values count
+   as no saving at all, which sends the deal to the end of a sorted tab
+   instead of letting junk data win the top spot. */
+function dealSavings(d) {
+  const price = dealNum(d?.price), orig = dealNum(d?.originalPrice), rawPct = dealNum(d?.discountPct);
+  if (price === null || price <= 0) return { pct: null, dollars: null };
+  const pctValid = rawPct !== null && rawPct > 0 && rawPct < 100 ? rawPct : null;
+  const pct = pctValid ?? (orig !== null && orig > price ? (1 - price / orig) * 100 : null);
+  const dollars = orig !== null && orig > price ? orig - price
+    : orig === null && pctValid !== null ? price * pctValid / (100 - pctValid) : null;
+  return { pct, dollars };
+}
+/* Sorting never touches the arrays in state: Overview keeps its own
+   latest-first order no matter how a tab is sorted. Deals without a
+   computable saving keep their relative order at the end, and ties keep
+   theirs too, because the original index breaks every tie. */
+function sortedDeals(list, mode) {
+  const items = [...list];
+  if (mode !== "pct" && mode !== "dollars") return items;
+  return items
+    .map((d, i) => ({ d, i, v: dealSavings(d)[mode] }))
+    .sort((a, b) => (a.v === null && b.v === null ? a.i - b.i
+      : a.v === null ? 1 : b.v === null ? -1 : b.v - a.v || a.i - b.i))
+    .map((x) => x.d);
+}
+/* Each tab remembers its own sort on this device. It's a UI preference,
+   not personal data, so localStorage is the right home for it. */
+const SORT_KEYS = { deals: "pd_sort_deals", slow: "pd_sort_slow" };
+const dealSort = (tab) => {
+  try { const v = localStorage.getItem(SORT_KEYS[tab]); return v === "pct" || v === "dollars" ? v : ""; }
+  catch { return ""; }
+};
+function setDealSort(tab, mode) {
+  try {
+    if (dealSort(tab) === mode) localStorage.removeItem(SORT_KEYS[tab]);
+    else localStorage.setItem(SORT_KEYS[tab], mode);
+  } catch { /* private mode: the sort simply won't stick */ }
+}
+function sortRow(tab) {
+  const active = dealSort(tab);
+  const btn = (mode, label) => `<button class="btn sort-btn${active === mode ? " btn-primary" : ""}" type="button"
+      data-sort-tab="${tab}" data-sort-mode="${mode}" aria-pressed="${active === mode}">${label}</button>`;
+  return `<div class="sort-row" role="group" aria-label="Sort deals">
+    ${btn("pct", "Biggest Saving by %")}${btn("dollars", "Biggest Saving by $")}
+  </div>${active ? `<p class="note mt6-10">Sorted by biggest saving ${active === "pct" ? "percent" : "in dollars"} first. Tap the button again for the usual order.</p>` : ""}`;
+}
 function dealCard(d) {
-  const price = Number(d.price), orig = Number(d.originalPrice);
-  const pct = d.discountPct ?? (orig > 0 && price >= 0 ? Math.round((1 - price / orig) * 100) : null);
+  const orig = dealNum(d.originalPrice);
+  const { pct, dollars } = dealSavings(d);
   const url = safeUrl(d.url);
+  const seen = d.lastSeenAt || d.updatedAt || d.createdAt;
   return `<article class="card">
-    <div class="row"><h3>${esc(d.title || "Deal")}</h3>${pct ? `<span class="badge up">-${esc(pct)}%</span>` : ""}</div>
+    <div class="row"><h3>${esc(d.title || "Deal")}</h3>${pct ? `<span class="badge up">-${esc(Math.round(pct))}%</span>` : ""}</div>
     <div class="group mt6">
-      <p><span class="price num">${money(d.price)}</span>${orig ? ` <span class="was num">${money(orig)}</span>` : ""}</p>
-      <p class="note">${esc(d.source || "")}${d.status ? ` · ${esc(d.status)}` : ""} · ${fmtTime(d.updatedAt || d.createdAt)}</p>
+      <p><span class="price num">${money(d.price)}</span>${orig ? ` <span class="was num">${money(orig)}</span>` : ""}${dollars ? ` <span class="saving num">Save ${money(Math.round(dollars * 100) / 100)}</span>` : ""}</p>
+      <p class="note">${esc(d.source || "")}${d.status ? ` · ${esc(d.status)}` : ""}</p>
+      <p class="note">Price last seen ${fmtTime(seen)}${d.expiresAt ? ` · ${esc(expiryLabel(d))}` : ""}</p>
       ${d.note ? `<p class="note">${esc(d.note)}</p>` : ""}
     </div>
     ${url ? `<div class="row-actions"><a class="btn btn-primary" href="${esc(url)}" target="_blank" rel="noopener noreferrer">View deal</a></div>` : ""}
@@ -662,7 +753,7 @@ function renderHome() {
   const active = state.loans.filter((l) => !l.returnedAt && l.status !== "returned");
   const urgent = active.filter((l) => { const d = daysUntil(l.dueDate); return d !== null && d <= 2; })
     .sort((a, b) => daysUntil(a.dueDate) - daysUntil(b.dueDate));
-  const latestDeals = [...dealsList(), ...slowDealsList()].slice(0, 3);
+  const latestDeals = liveDeals([...dealsList(), ...slowDealsList()]).slice(0, 3);
   const movers = [...stocksList()].sort((a, b) => Math.abs(Number(b.changePct) || 0) - Math.abs(Number(a.changePct) || 0)).slice(0, 3);
   return `
     <div class="card"><p class="note">Items out</p><p class="hero-num num">${active.length}</p>
@@ -696,8 +787,10 @@ function renderLoans() {
     <div class="section-head"><h2>History</h2></div>
     ${history.length ? history.map(loanCard).join("") : emptyBox("No returns logged yet.")}`;
 }
-function renderDeals(list, emptyText) {
-  return feedUpdatedNote() + (list.length ? list.map(dealCard).join("") : emptyBox(emptyText));
+function renderDeals(tab, list, emptyText) {
+  const live = liveDeals(list);
+  if (!live.length) return feedUpdatedNote() + emptyBox(emptyText);
+  return feedUpdatedNote() + sortRow(tab) + sortedDeals(live, dealSort(tab)).map(dealCard).join("");
 }
 function renderStock() {
   const head = feedUpdatedNote();
@@ -723,8 +816,8 @@ function renderAll() {
     $('[data-page="home"]').innerHTML = renderRenterPortal();
     return;
   }
-  const pages = { home: renderHome, loans: renderLoans, deals: () => renderDeals(dealsList(), "No fast deals right now. New deals will appear here when they are worth a look."),
-    slow: () => renderDeals(slowDealsList(), "No slow deals right now. They only show up at a deep enough price."), stock: renderStock, more: renderMore };
+  const pages = { home: renderHome, loans: renderLoans, deals: () => renderDeals("deals", dealsList(), "No fast deals right now. New deals will appear here when they are worth a look."),
+    slow: () => renderDeals("slow", slowDealsList(), "No slow deals right now. They only show up at a deep enough price."), stock: renderStock, more: renderMore };
   for (const [key, fn] of Object.entries(pages)) $(`[data-page="${key}"]`).innerHTML = fn();
 }
 function switchTab(tab) {
@@ -857,6 +950,8 @@ function loanForm(loan = {}, presetItemId = "") {
 
 /* ---------- Actions ---------- */
 document.addEventListener("click", async (e) => {
+  const sortBtn = e.target.closest("[data-sort-tab]");
+  if (sortBtn) { setDealSort(sortBtn.dataset.sortTab, sortBtn.dataset.sortMode); renderAll(); return; }
   const goto = e.target.closest("[data-goto]");
   if (goto) { switchTab(goto.dataset.goto); return; }
   const nav = e.target.closest(".nav-btn");
@@ -895,8 +990,8 @@ document.addEventListener("click", async (e) => {
 });
 
 /* ---------- Data ---------- */
-function listen(collectionName, key, orderField = "createdAt") {
-  const q = fs.query(fs.collection(db, collectionName), fs.orderBy(orderField, "desc"), fs.limit(100));
+function listen(collectionName, key, orderField = "createdAt", max = 100) {
+  const q = fs.query(fs.collection(db, collectionName), fs.orderBy(orderField, "desc"), fs.limit(max));
   return fs.onSnapshot(q, { includeMetadataChanges: true }, (snap) => {
     state[key] = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
     state.firestoreFromCache = snap.metadata.fromCache;
@@ -1086,8 +1181,8 @@ async function boot() {
       loadFeed();
       unsubs.forEach((u) => u());
       unsubs = [
-        listen("items", "items"), listen("loans", "loans"), listen("deals", "deals"),
-        listen("slowDeals", "slowDeals"), listen("stockSnapshots", "stocks", "updatedAt"),
+        listen("items", "items"), listen("loans", "loans"), listen("deals", "deals", "createdAt", 300),
+        listen("slowDeals", "slowDeals", "createdAt", 300), listen("stockSnapshots", "stocks", "updatedAt"),
         listen("packages", "packages"), listen("marketplace", "marketplace"),
       ];
     };
