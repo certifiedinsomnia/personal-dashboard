@@ -40,7 +40,7 @@ const TITLES = {
   more: ["More", "Packages, Marketplace, and settings"],
 };
 
-const state = { items: [], loans: [], deals: [], slowDeals: [], stocks: [], packages: [], marketplace: [], user: null, role: null, myRentals: [],
+const state = { items: [], loans: [], deals: [], slowDeals: [], stocks: [], packages: [], marketplace: [], stuck: null, user: null, role: null, myRentals: [],
   feed: { deals: [], slowDeals: [], stocks: [] }, feedUpdatedAt: null, feedFromCache: false,
   firestoreFromCache: false, hasPendingWrites: false, lastSyncAt: null };
 /* Public feed fallback: data/feed.json ships with the static site and is
@@ -346,7 +346,7 @@ async function verifyFaceId() {
 
 function clearSensitiveDom() {
   for (const k of ["items","loans","deals","slowDeals","stocks","packages","marketplace","myRentals"]) state[k] = [];
-  state.feed = { deals: [], slowDeals: [], stocks: [] }; feedLoaded = false;
+  state.feed = { deals: [], slowDeals: [], stocks: [] }; feedLoaded = false; state.stuck = null;
   $$(".tab-page").forEach((el) => { el.innerHTML = ""; });
   const dlg = $("#sheet"); if (dlg.open) dlg.close();
 }
@@ -748,20 +748,57 @@ function stockReference() {
     </article>`;
 }
 
+/* ---------- Stuck tasks (Overview) ----------
+   Muse writes this summary to Firestore stuckSummary/main; it never ships
+   in the shell or the public feed. Owner-only in the rules, so the renter
+   portal cannot read it. Routine watches that are running fine don't
+   belong here: only work waiting on Duy, waiting on someone else, or
+   actually stuck. */
+const STUCK_GROUPS = [
+  ["needsYou", "Needs you", "warn"],
+  ["waiting", "Waiting on someone else", "brand"],
+  ["failed", "Stuck or failed", "down"],
+];
+function stuckItems(key) {
+  const list = state.stuck && Array.isArray(state.stuck[key]) ? state.stuck[key] : [];
+  return list.filter((x) => x && x.title).slice(0, 30);
+}
+function stuckCard(x) {
+  const meta = [x.chat, x.since ? `since ${fmtDate(x.since)}` : ""].filter(Boolean).join(" · ");
+  return `<article class="card stuck-card"><div class="group">
+    <h3>${esc(x.title)}</h3>
+    ${x.why ? `<p>${esc(x.why)}</p>` : ""}
+    ${x.unblock ? `<p class="stuck-unblock"><strong>Unblocks it:</strong> ${esc(x.unblock)}</p>` : ""}
+    ${meta ? `<p class="note">${esc(meta)}</p>` : ""}
+  </div></article>`;
+}
+function renderStuck() {
+  if (!state.stuck) return emptyBox("Muse hasn't written the stuck-task summary yet.");
+  const counts = STUCK_GROUPS.map(([k]) => stuckItems(k).length);
+  const total = counts.reduce((a, b) => a + b, 0);
+  const updated = state.stuck.updatedAt ? `<p class="note mt6-10">Summary updated ${esc(fmtTime(state.stuck.updatedAt))}</p>` : "";
+  if (!total) return updated + emptyBox("Nothing is stuck right now. Muse's watches are running and nothing needs you.");
+  const head = `<p class="stuck-counts"><strong>${counts[0]} need you</strong> · ${counts[1]} waiting · ${counts[2]} stuck</p>${updated}`;
+  return head + STUCK_GROUPS.map(([key, label, badge]) => {
+    const items = stuckItems(key);
+    if (!items.length) return "";
+    return `<div class="section-head"><h2>${label}</h2><span class="badge ${badge}">${items.length}</span></div>` + items.map(stuckCard).join("");
+  }).join("");
+}
+
 /* ---------- Pages ---------- */
 function renderHome() {
   const active = state.loans.filter((l) => !l.returnedAt && l.status !== "returned");
   const urgent = active.filter((l) => { const d = daysUntil(l.dueDate); return d !== null && d <= 2; })
     .sort((a, b) => daysUntil(a.dueDate) - daysUntil(b.dueDate));
-  const latestDeals = liveDeals([...dealsList(), ...slowDealsList()]).slice(0, 3);
   const movers = [...stocksList()].sort((a, b) => Math.abs(Number(b.changePct) || 0) - Math.abs(Number(a.changePct) || 0)).slice(0, 3);
   return `
     <div class="card"><p class="note">Items out</p><p class="hero-num num">${active.length}</p>
       <p class="note">${urgent.length ? `${urgent.length} item(s) due soon or overdue` : "Nothing due soon"}</p></div>
     <div class="section-head"><h2>Due soon / overdue</h2><button class="btn btn-ghost" type="button" data-goto="loans">Rentals</button></div>
     ${urgent.length ? urgent.map(loanCard).join("") : emptyBox("Nothing is due soon.")}
-    <div class="section-head"><h2>Latest deals</h2><button class="btn btn-ghost" type="button" data-goto="deals">View deals</button></div>
-    ${latestDeals.length ? latestDeals.map(dealCard).join("") : emptyBox("No deals posted yet.")}
+    <div class="section-head"><h2>Muse tasks that are stuck</h2></div>
+    ${renderStuck()}
     <div class="section-head"><h2>Top movers</h2><button class="btn btn-ghost" type="button" data-goto="stock">View stocks</button></div>
     ${movers.length ? movers.map(stockCard).join("") : emptyBox("No stock data yet.")}`;
 }
@@ -1001,6 +1038,14 @@ function listen(collectionName, key, orderField = "createdAt", max = 100) {
   }, () => { if (navigator.onLine) toast("Could not load data. Check the Firestore rules."); updateConnectionBar(); });
 }
 
+function listenStuck() {
+  return fs.onSnapshot(fs.doc(db, "stuckSummary", "main"), (snap) => {
+    try { state.stuck = snap.exists() ? JSON.parse(snap.data().payload || "null") : null; }
+    catch { state.stuck = null; }
+    renderAll();
+  }, () => { state.stuck = null; });
+}
+
 /* ---------- Boot ---------- */
 async function boot() {
   if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});
@@ -1183,7 +1228,7 @@ async function boot() {
       unsubs = [
         listen("items", "items"), listen("loans", "loans"), listen("deals", "deals", "createdAt", 300),
         listen("slowDeals", "slowDeals", "createdAt", 300), listen("stockSnapshots", "stocks", "updatedAt"),
-        listen("packages", "packages"), listen("marketplace", "marketplace"),
+        listen("packages", "packages"), listen("marketplace", "marketplace"), listenStuck(),
       ];
     };
     stopDataFn = () => { unsubs.forEach((u) => u()); unsubs = []; };
