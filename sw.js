@@ -1,4 +1,4 @@
-const CACHE = "personal-dashboard-v22";
+const CACHE = "personal-dashboard-v23";
 const SHELL = ["./", "./index.html", "./css/app.css", "./js/app.js", "./js/firebase-config.js", "./manifest.webmanifest", "./icons/icon.svg", "./icons/icon-192.png", "./icons/icon-512.png", "./data/feed.json"];
 /* The Firebase SDK itself must be cached too, or a cold start with no
    connection cannot even load Auth/Firestore to read the saved rentals.
