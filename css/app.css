@@ -216,3 +216,28 @@ input:focus,select:focus,textarea:focus{border-color:var(--navy)}
 .stuck-group-title{font-size:15px;font-weight:700;color:var(--navy)}
 .stuck-waiting-body{border-top:1px solid var(--line-soft);padding-bottom:4px}
 summary:focus-visible{outline:2px solid var(--navy);outline-offset:2px}
+
+/* In-app Refresh (Duy, 19/12/2026): a Home Screen web app has no browser
+   refresh, so the header carries one on every tab, and the sign-in / lock
+   screens get it too. The whole button is the tap target, at least 44px
+   tall, and it spins while the new version is being fetched. */
+.topbar{flex-wrap:wrap;row-gap:8px}
+.topbar>div:first-child{flex:1 1 150px;min-width:0}
+.topbar-actions{display:flex;gap:6px;flex:none;flex-wrap:wrap;justify-content:flex-end;align-items:center}
+button.refresh-btn,.topbar-actions button.refresh-btn{min-height:44px;padding:8px 14px;gap:6px;font-size:13px;font-weight:650;
+  color:var(--brand,var(--navy));background:var(--surface);border:1px solid var(--line);
+  border-radius:999px;cursor:pointer}
+.refresh-btn:hover{border-color:var(--brand,var(--navy))}
+.refresh-btn:active{background:var(--brand-tint,var(--chip))}
+.refresh-btn:disabled{opacity:.75;cursor:default}
+.refresh-btn .refresh-icon{flex:none}
+.refresh-btn.is-busy .refresh-icon{animation:refresh-spin .8s linear infinite}
+@keyframes refresh-spin{to{transform:rotate(360deg)}}
+@media (prefers-reduced-motion:reduce){.refresh-btn.is-busy .refresh-icon{animation-duration:2.4s}}
+.refresh-gate-row{display:flex;justify-content:flex-end;margin-bottom:10px}
+.refresh-note{position:fixed;left:50%;transform:translateX(-50%) translateY(16px);
+  bottom:calc(92px + env(safe-area-inset-bottom));z-index:60;width:min(520px,calc(100% - 32px));
+  background:var(--surface);color:var(--ink);border:1px solid var(--line);border-radius:var(--radius);
+  padding:12px 14px;font-size:13px;text-align:left;opacity:0;pointer-events:none;
+  box-shadow:0 8px 28px rgba(28,29,43,.14);transition:opacity .2s,transform .2s}
+.refresh-note.show{opacity:1;transform:translateX(-50%) translateY(0)}
