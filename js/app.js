@@ -541,10 +541,15 @@ function loanStatus(loan) {
 function itemName(id) { return state.items.find((i) => i.id === id)?.name || "Item"; }
 function activeLoanFor(itemId) { return state.loans.find((l) => l.itemId === itemId && !l.returnedAt && l.status !== "returned"); }
 
+/* Anchor ids let an Overview row jump to the exact card in its own tab
+   instead of dropping Duy at the top of a long tab. Each card renders in
+   exactly one tab now, so the ids stay unique in the document. */
+const loanAnchor = (loan) => `loan-${loan.id}`;
+const stockAnchor = (s) => `stock-${String(s.id || s.symbol || "").replace(/[^A-Za-z0-9_-]/g, "-")}`;
 function loanCard(loan) {
   const st = loanStatus(loan);
   const phone = String(loan.phone || "").replace(/[^\d+]/g, "");
-  return `<article class="card">
+  return `<article class="card" id="${esc(loanAnchor(loan))}">
     <div class="row"><h3>${esc(loan.itemName || itemName(loan.itemId))}</h3><span class="badge ${st.cls}">${esc(st.label)}</span></div>
     <div class="group mt6">
       <p>${esc(loan.borrowerName || "No name saved")}${loan.phone ? ` · <span class="num">${esc(loan.phone)}</span>` : ""}</p>
@@ -703,7 +708,7 @@ function stockCard(s) {
   const hasPe = Number.isFinite(pe) && pe > 0;
   const up = Number.isFinite(chg) ? chg >= 0 : String(s.trend || "").toLowerCase() === "up";
   const sentiment = String(s.sentiment || (up ? "Bullish" : "Bearish")).replace(/^Bull$/i, "Bullish").replace(/^Bear$/i, "Bearish");
-  return `<article class="card">
+  return `<article class="card" id="${esc(stockAnchor(s))}">
     <div class="row"><h3>${esc(s.symbol || s.name || "Stock")}</h3><span class="badge ${up ? "up" : "down"}">${up ? "▲" : "▼"} ${esc(sentiment)}</span></div>
     <div class="group mt6">
       <p><span class="price num">${money(s.price)}</span>${Number.isFinite(chg) ? ` <span class="${up ? "up" : "down"} num">${chg >= 0 ? "+" : ""}${chg.toFixed(2)}%</span>` : ""}${hasPe ? ` <span class="pe num">P/E ${pe.toFixed(1)}x</span>` : ""}</p>
@@ -763,44 +768,124 @@ function stuckItems(key) {
   const list = state.stuck && Array.isArray(state.stuck[key]) ? state.stuck[key] : [];
   return list.filter((x) => x && x.title).slice(0, 30);
 }
-function stuckCard(x) {
+/* Overview stays a screen or two (Duy, 18/12/2026), so a stuck task is
+   one title row here and the why / unblocks-it detail opens in place on
+   tap. Nothing moves to another tab: this summary only lives on Overview,
+   and the full text is still one tap away. What needs Duy and what failed
+   keep their titles visible; waiting on someone else is not actionable
+   today, so that whole group starts folded. Long groups fold their tail
+   too, which keeps Overview short even on a bad week. */
+const STUCK_VISIBLE = { needsYou: 10, failed: 4 };
+function stuckItem(x) {
   const meta = [x.chat, x.since ? `since ${fmtDate(x.since)}` : ""].filter(Boolean).join(" · ");
-  return `<article class="card stuck-card"><div class="group">
-    <h3>${esc(x.title)}</h3>
-    ${x.why ? `<p>${esc(x.why)}</p>` : ""}
-    ${x.unblock ? `<p class="stuck-unblock"><strong>Unblocks it:</strong> ${esc(x.unblock)}</p>` : ""}
-    ${meta ? `<p class="note">${esc(meta)}</p>` : ""}
-  </div></article>`;
+  return `<details class="stuck-item" data-fold="${esc(`task:${x.title}|${x.chat || ""}`)}">
+    <summary><span class="stuck-title">${esc(x.title)}${x.chat ? ` <span class="note">· ${esc(x.chat)}</span>` : ""}</span></summary>
+    <div class="stuck-body group">
+      ${x.why ? `<p>${esc(x.why)}</p>` : ""}
+      ${x.unblock ? `<p class="stuck-unblock"><strong>Unblocks it:</strong> ${esc(x.unblock)}</p>` : ""}
+      ${meta ? `<p class="note">${esc(meta)}</p>` : ""}
+    </div>
+  </details>`;
+}
+function stuckGroup(key, label, badge) {
+  const items = stuckItems(key);
+  if (!items.length) return "";
+  if (key === "waiting") return `
+    <details class="card stuck-waiting" data-fold="waiting">
+      <summary><span class="stuck-group-title">${label}</span><span class="badge ${badge}">${items.length}</span></summary>
+      <div class="stuck-waiting-body">${items.map(stuckItem).join("")}</div>
+    </details>`;
+  const visible = items.slice(0, STUCK_VISIBLE[key] || items.length);
+  const rest = items.slice(visible.length);
+  return `
+    <div class="section-head sub-head"><h2>${label}</h2><span class="badge ${badge}">${items.length}</span></div>
+    <article class="card jump-list">${visible.map(stuckItem).join("")}
+      ${rest.length ? `<details class="stuck-more" data-fold="more:${key}"><summary><span class="stuck-more-label">Show ${rest.length} more</span></summary>${rest.map(stuckItem).join("")}</details>` : ""}
+    </article>`;
 }
 function renderStuck() {
   if (!state.stuck) return emptyBox("Muse hasn't written the stuck-task summary yet.");
-  const counts = STUCK_GROUPS.map(([k]) => stuckItems(k).length);
-  const total = counts.reduce((a, b) => a + b, 0);
-  const updated = state.stuck.updatedAt ? `<p class="note mt6-10">Summary updated ${esc(fmtTime(state.stuck.updatedAt))}</p>` : "";
-  if (!total) return updated + emptyBox("Nothing is stuck right now. Muse's watches are running and nothing needs you.");
-  const head = `<p class="stuck-counts"><strong>${counts[0]} need you</strong> · ${counts[1]} waiting · ${counts[2]} stuck</p>${updated}`;
-  return head + STUCK_GROUPS.map(([key, label, badge]) => {
-    const items = stuckItems(key);
-    if (!items.length) return "";
-    return `<div class="section-head"><h2>${label}</h2><span class="badge ${badge}">${items.length}</span></div>` + items.map(stuckCard).join("");
-  }).join("");
+  const total = STUCK_GROUPS.reduce((n, [k]) => n + stuckItems(k).length, 0);
+  if (!total) return emptyBox("Nothing is stuck right now. Muse's watches are running and nothing needs you.");
+  // Actionable first, waiting last and folded.
+  return [["needsYou", "Needs you", "warn"], ["failed", "Stuck or failed", "down"],
+    ["waiting", "Waiting on someone else", "brand"]]
+    .map(([k, label, badge]) => stuckGroup(k, label, badge)).join("");
 }
 
 /* ---------- Pages ---------- */
+/* Overview doesn't repeat a section that already lives in another tab
+   (Duy, 18/12/2026). Rentals and Stocks keep their full cards, phone
+   numbers, actions and sparklines in their own tabs; here each one is a
+   short title row whose button jumps to the exact card, not the top of
+   the tab. What stays on Overview is the glance, the due countdowns and
+   Muse's stuck tasks, which don't live anywhere else. */
+function jumpButton(tab, anchor, label = "View") {
+  return `<button class="btn btn-ghost jump-btn" type="button" data-goto="${esc(tab)}"${anchor ? ` data-anchor="${esc(anchor)}"` : ""}>${esc(label)}</button>`;
+}
+function jumpRow(title, metaHtml, tab, anchor, badgeHtml = "") {
+  return `<div class="jump-row">
+    <div class="group jump-text"><div class="jump-title"><h3>${esc(title)}</h3>${badgeHtml}</div>${metaHtml ? `<p class="jump-meta">${metaHtml}</p>` : ""}</div>
+    ${jumpButton(tab, anchor)}
+  </div>`;
+}
+function homeRentals(active, urgent) {
+  const head = `<div class="section-head"><h2>Rentals</h2>${jumpButton("loans", active.length ? "rentals-out" : "rentals-items", "All rentals")}</div>`;
+  if (!urgent.length) {
+    const next = active.filter((l) => daysUntil(l.dueDate) !== null)
+      .sort((a, b) => daysUntil(a.dueDate) - daysUntil(b.dueDate))[0];
+    const row = active.length
+      ? jumpRow("Nothing due soon",
+          `<span class="note">${active.length} item${active.length === 1 ? "" : "s"} out${next ? ` · next due in ${daysUntil(next.dueDate)}d (${fmtDate(next.dueDate)})` : ""}</span>`,
+          "loans", "rentals-out")
+      : jumpRow("Nothing is rented out right now",
+          `<span class="note">${state.items.length ? `${state.items.length} item${state.items.length === 1 ? "" : "s"} available` : "No items logged yet"}</span>`,
+          "loans", "rentals-items");
+    return head + `<article class="card jump-list">${row}</article>`;
+  }
+  const shown = urgent.slice(0, 4);
+  const rows = shown.map((loan) => {
+    const st = loanStatus(loan);
+    return jumpRow(loan.itemName || itemName(loan.itemId),
+      `<span class="note">${esc(loan.borrowerName || "No name saved")} · Due ${fmtDate(loan.dueDate)}</span>`,
+      "loans", loanAnchor(loan), `<span class="badge ${st.cls}">${esc(st.label)}</span>`);
+  }).join("");
+  const more = urgent.length > shown.length
+    ? jumpRow(`${urgent.length - shown.length} more due soon or overdue`, "", "loans", "rentals-out") : "";
+  return head + `<article class="card jump-list">${rows}${more}</article>`;
+}
+function homeMovers(movers) {
+  const head = `<div class="section-head"><h2>Top movers</h2>${jumpButton("stock", "", "All stocks")}</div>`;
+  if (!movers.length) return head + emptyBox("No stock data yet.");
+  const rows = movers.map((s) => {
+    const chg = Number(s.changePct);
+    const up = Number.isFinite(chg) ? chg >= 0 : String(s.trend || "").toLowerCase() === "up";
+    const sentiment = String(s.sentiment || (up ? "Bullish" : "Bearish")).replace(/^Bull$/i, "Bullish").replace(/^Bear$/i, "Bearish");
+    return jumpRow(s.symbol || s.name || "Stock",
+      `<span class="price num">${money(s.price)}</span>${Number.isFinite(chg) ? ` <span class="${up ? "up" : "down"} num">${chg >= 0 ? "+" : ""}${chg.toFixed(2)}%</span>` : ""} <span class="note">${up ? "▲" : "▼"} ${esc(sentiment)}</span>`,
+      "stock", stockAnchor(s));
+  }).join("");
+  return head + `<article class="card jump-list">${rows}</article>`;
+}
 function renderHome() {
   const active = state.loans.filter((l) => !l.returnedAt && l.status !== "returned");
   const urgent = active.filter((l) => { const d = daysUntil(l.dueDate); return d !== null && d <= 2; })
     .sort((a, b) => daysUntil(a.dueDate) - daysUntil(b.dueDate));
   const movers = [...stocksList()].sort((a, b) => Math.abs(Number(b.changePct) || 0) - Math.abs(Number(a.changePct) || 0)).slice(0, 3);
+  const [needs, waiting, failed] = STUCK_GROUPS.map(([k]) => stuckItems(k).length);
+  const tasks = !state.stuck ? "<strong>Tasks not summarized yet</strong>"
+    : needs + waiting + failed === 0 ? "<strong>Nothing is stuck</strong>"
+    : `<strong>${needs} task${needs === 1 ? " needs" : "s need"} you</strong> · ${waiting} waiting · ${failed} stuck`;
+  const updated = state.stuck?.updatedAt ? ` · Tasks updated ${esc(fmtTime(state.stuck.updatedAt))}` : "";
   return `
-    <div class="card"><p class="note">Items out</p><p class="hero-num num">${active.length}</p>
-      <p class="note">${urgent.length ? `${urgent.length} item(s) due soon or overdue` : "Nothing due soon"}</p></div>
-    <div class="section-head"><h2>Due soon / overdue</h2><button class="btn btn-ghost" type="button" data-goto="loans">Rentals</button></div>
-    ${urgent.length ? urgent.map(loanCard).join("") : emptyBox("Nothing is due soon.")}
+    <div class="card glance"><div class="group">
+      <p class="glance-line">${tasks}</p>
+      <p class="note"><span class="num">${active.length}</span> item${active.length === 1 ? "" : "s"} out · ${urgent.length ? `${urgent.length} due soon or overdue` : "nothing due soon"}${updated}</p>
+    </div></div>
+    ${homeRentals(active, urgent)}
     <div class="section-head"><h2>Muse tasks that are stuck</h2></div>
     ${renderStuck()}
-    <div class="section-head"><h2>Top movers</h2><button class="btn btn-ghost" type="button" data-goto="stock">View stocks</button></div>
-    ${movers.length ? movers.map(stockCard).join("") : emptyBox("No stock data yet.")}`;
+    ${homeMovers(movers)}`;
 }
 function renderLoans() {
   const active = state.loans.filter((l) => !l.returnedAt && l.status !== "returned");
@@ -817,11 +902,11 @@ function renderLoans() {
       </div></article>`;
   }).join("");
   return `
-    <div class="section-head"><h2>Your items</h2><button class="btn btn-primary" type="button" data-action="add-item">Add item</button></div>
+    <div class="section-head" id="rentals-items"><h2>Your items</h2><button class="btn btn-primary" type="button" data-action="add-item">Add item</button></div>
     ${state.items.length ? items : emptyBox("No items yet. Tap Add item to log your first one.")}
-    <div class="section-head"><h2>Rented out</h2></div>
+    <div class="section-head" id="rentals-out"><h2>Rented out</h2></div>
     ${active.length ? active.map(loanCard).join("") : emptyBox("Nothing is rented out right now.")}
-    <div class="section-head"><h2>History</h2></div>
+    <div class="section-head" id="rentals-history"><h2>History</h2></div>
     ${history.length ? history.map(loanCard).join("") : emptyBox("No returns logged yet.")}`;
 }
 function renderDeals(tab, list, emptyText) {
@@ -855,15 +940,35 @@ function renderAll() {
   }
   const pages = { home: renderHome, loans: renderLoans, deals: () => renderDeals("deals", dealsList(), "No fast deals right now. New deals will appear here when they are worth a look."),
     slow: () => renderDeals("slow", slowDealsList(), "No slow deals right now. They only show up at a deep enough price."), stock: renderStock, more: renderMore };
+  // A Firestore snapshot re-renders every tab, and that must not fold a
+  // stuck task Duy is in the middle of reading.
+  const openFolds = new Set($$('details[data-fold][open]').map((el) => el.dataset.fold));
   for (const [key, fn] of Object.entries(pages)) $(`[data-page="${key}"]`).innerHTML = fn();
+  if (openFolds.size) $$('details[data-fold]').forEach((el) => { el.open = openFolds.has(el.dataset.fold); });
 }
-function switchTab(tab) {
+let jumpTimer;
+function switchTab(tab, anchor = "") {
   if (state.role === "renter") tab = "home";
   $$(".nav-btn").forEach((b) => b.classList.toggle("is-active", b.dataset.tab === tab));
   $$(".tab-page").forEach((p) => { p.hidden = p.dataset.page !== tab; });
   $("#pageTitle").textContent = state.role === "renter" ? "My Rentals" : TITLES[tab][0];
   $("#pageSub").textContent = state.role === "renter" ? "Rentals linked to your email" : TITLES[tab][1];
   window.scrollTo({ top: 0 });
+  if (!anchor || state.role === "renter") return;
+  // The target tab was hidden until just now, so wait a frame before
+  // measuring it. scroll-margin-top in the CSS keeps the card clear of
+  // the sticky header, and a short outline shows which card was asked for.
+  requestAnimationFrame(() => {
+    const el = document.getElementById(anchor);
+    if (!el || el.closest(".tab-page")?.dataset.page !== tab) return;
+    el.scrollIntoView({ block: "start" });
+    $$(".is-jumped").forEach((x) => x.classList.remove("is-jumped"));
+    if (el.classList.contains("card")) {
+      el.classList.add("is-jumped");
+      clearTimeout(jumpTimer);
+      jumpTimer = setTimeout(() => el.classList.remove("is-jumped"), 1800);
+    }
+  });
 }
 
 /* ---------- Sheets / forms ---------- */
@@ -990,7 +1095,7 @@ document.addEventListener("click", async (e) => {
   const sortBtn = e.target.closest("[data-sort-tab]");
   if (sortBtn) { setDealSort(sortBtn.dataset.sortTab, sortBtn.dataset.sortMode); renderAll(); return; }
   const goto = e.target.closest("[data-goto]");
-  if (goto) { switchTab(goto.dataset.goto); return; }
+  if (goto) { switchTab(goto.dataset.goto, goto.dataset.anchor || ""); return; }
   const nav = e.target.closest(".nav-btn");
   if (nav) { switchTab(nav.dataset.tab); return; }
   const lockBtn = e.target.closest("[data-lock]");
