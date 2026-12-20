@@ -37,7 +37,8 @@ const TITLES = {
   deals: ["Deals", "Fast-moving deals worth a look"],
   slow: ["Slow Deals", "Slow watches, only deep prices"],
   stock: ["Stocks", "Trend and market sentiment"],
-  more: ["More", "Subscriptions, packages, Marketplace, and settings"],
+  subs: ["Subscriptions", "What renews, and what to cancel"],
+  more: ["More", "Packages, Marketplace, and settings"],
 };
 
 const state = { items: [], loans: [], deals: [], slowDeals: [], stocks: [], packages: [], marketplace: [], stuck: null, subs: null, user: null, role: null, myRentals: [],
@@ -348,6 +349,7 @@ function clearSensitiveDom() {
   for (const k of ["items","loans","deals","slowDeals","stocks","packages","marketplace","myRentals"]) state[k] = [];
   state.feed = { deals: [], slowDeals: [], stocks: [] }; feedLoaded = false; state.stuck = null;
   $$(".tab-page").forEach((el) => { el.innerHTML = ""; });
+  const om = document.getElementById("ownerMeta"); if (om) om.remove();
   const dlg = $("#sheet"); if (dlg.open) dlg.close();
 }
 function relock() {
@@ -702,54 +704,55 @@ function sparkline(series) {
   const up = nums[nums.length - 1] >= nums[0];
   return `<svg class="spark" viewBox="0 0 100 44" preserveAspectRatio="none" aria-hidden="true"><polyline points="${pts}" fill="none" stroke="${up ? "#12733a" : "#cd0505"}" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/></svg>`;
 }
-/* Weekly / monthly change comes from the close series the feed already
-   carries (last point is the current price): 5 sessions back is the week,
-   21 back is roughly a trading month. No new field, no new source. */
-function seriesChange(series, back) {
-  const nums = (Array.isArray(series) ? series : []).map(Number).filter(Number.isFinite);
-  if (nums.length <= back) return null;
-  const then = nums[nums.length - 1 - back], now = nums[nums.length - 1];
-  if (!then) return null;
-  return (now / then - 1) * 100;
-}
-const pctSpan = (v) => `<span class="${v >= 0 ? "up" : "down"} num">${v >= 0 ? "+" : ""}${v.toFixed(2)}%</span>`;
 function stockCard(s) {
   const chg = Number(s.changePct);
   const pe = Number(s.peRatio);
   const hasPe = Number.isFinite(pe) && pe > 0;
   const up = Number.isFinite(chg) ? chg >= 0 : String(s.trend || "").toLowerCase() === "up";
-  const week = seriesChange(s.series, 5), month = seriesChange(s.series, 21);
-  /* createdAt is the market date the snapshot is as of (the Space export's
-     asOf); updatedAt is only when it was fetched, which made a Saturday
-     fetch look like Saturday prices. Label the close date instead. */
-  const asOf = s.createdAt || s.updatedAt;
+  const sentiment = String(s.sentiment || (up ? "Bullish" : "Bearish")).replace(/^Bull$/i, "Bullish").replace(/^Bear$/i, "Bearish");
   return `<article class="card" id="${esc(stockAnchor(s))}">
-    <div class="row"><h3>${esc(s.symbol || s.name || "Stock")}</h3></div>
+    <div class="row"><h3>${esc(s.symbol || s.name || "Stock")}</h3><span class="badge ${up ? "up" : "down"}">${up ? "▲" : "▼"} ${esc(sentiment)}</span></div>
     <div class="group mt6">
-      <p><span class="price num">${money(s.price)}</span>${Number.isFinite(chg) ? ` ${pctSpan(chg)}` : ""}${hasPe ? ` <span class="pe num">P/E ${pe.toFixed(1)}x</span>` : ""}</p>
-      ${week !== null || month !== null ? `<p class="note">Last week ${week !== null ? pctSpan(week) : "—"} · Last month ${month !== null ? pctSpan(month) : "—"}</p>` : ""}
+      <p><span class="price num">${money(s.price)}</span>${Number.isFinite(chg) ? ` <span class="${up ? "up" : "down"} num">${chg >= 0 ? "+" : ""}${chg.toFixed(2)}%</span>` : ""}${hasPe ? ` <span class="pe num">P/E ${pe.toFixed(1)}x</span>` : ""}</p>
       ${s.note ? `<p class="note">${esc(s.note)}</p>` : ""}
-      <p class="note">${esc(s.source || "Source not listed")}${asOf ? ` · As of ${esc(fmtDate(asOf))} close` : ""}</p>
+      <p class="note">${esc(s.source || "Source not listed")} · Updated ${fmtTime(s.updatedAt || s.createdAt)}</p>
       ${hasPe && (s.peSource || s.peAsOf) ? `<p class="note">Trailing P/E: ${esc(s.peSource || "Source not listed")}${s.peAsOf ? ` · Checked ${esc(fmtDate(s.peAsOf))}` : ""}</p>` : ""}
     </div>
     ${sparkline(s.series)}
-    ${Array.isArray(s.series) && s.series.length >= 2 ? `<p class="note">Last 60 trading days</p>` : ""}
   </article>`;
 }
-/* Static reference content, read once and then folded away: it ships in
-   the app shell, starts collapsed, and data-fold keeps it in whatever
-   state Duy left it across re-renders. The old "Top 10 investment
-   houses" ranking (Dealogic IB fees, stale Oct 2026) was removed
-   20/12/2026: no decision of Duy's ever depended on it. */
+/* Static reference content, so it ships in the app shell and stays readable
+   offline. Ranking: Dealogic global investment banking fees, Jan-Sep 2026
+   (data as of Oct 5, 2026). */
+const INVESTMENT_HOUSES = [
+  ["JPMorgan", "US", "Financing + corporate advisory"],
+  ["Goldman Sachs", "US", "M&A + capital raising"],
+  ["Morgan Stanley", "US", "Advisory + underwriting"],
+  ["BofA Securities", "US", "Corporate debt"],
+  ["Citi", "US", "Cross-border financing"],
+  ["Jefferies", "US", "Advisory + equity underwriting"],
+  ["Barclays", "UK", "Debt capital markets"],
+  ["Wells Fargo", "US", "Corporate lending"],
+  ["RBC Capital Markets", "Canada", "North American capital markets"],
+  ["Evercore", "US", "Independent strategic advisory"],
+];
 function stockReference() {
   return `
-    <details class="ref-fold" data-fold="stock-ref">
-      <summary><span class="ref-fold-label">How to read this</span></summary>
-      <article class="card"><div class="group">
-        <p><strong>P/E:</strong> price compared with earnings. A P/E of 20x means investors pay about $20 for each $1 of yearly earnings. Higher usually means the market expects more growth, so it is pricier; lower is cheaper, but it can also signal slower growth or more risk.</p>
-        <p class="note">For an ETF, P/E is a weighted average of the companies inside it. Providers calculate it slightly differently, so the number can vary by source. This is background only, not investment advice.</p>
-      </div></article>
-    </details>`;
+    <div class="section-head"><h2>How to read this</h2></div>
+    <article class="card"><div class="group">
+      <p><strong class="up">Bullish:</strong> prices and the trend are moving up, and the mood is optimistic. It describes the recent direction, not a promise that prices will keep rising.</p>
+      <p><strong class="down">Bearish:</strong> the trend is moving down, and investors are more cautious. It does not by itself mean something is a bargain or a bad buy.</p>
+      <p><strong>P/E:</strong> price compared with earnings. A P/E of 20x means investors pay about $20 for each $1 of yearly earnings. Higher usually means the market expects more growth, so it is pricier; lower is cheaper, but it can also signal slower growth or more risk.</p>
+      <p class="note">For an ETF, P/E is a weighted average of the companies inside it. Providers calculate it slightly differently, so the number can vary by source. This is background only, not investment advice.</p>
+    </div></article>
+    <div class="section-head"><h2>Top 10 investment houses</h2></div>
+    <p class="note mt6-10">Ranked by global investment banking fees, January-September 2026. Source: Dealogic, data as of October 5, 2026.</p>
+    <article class="card rank-list">
+      ${INVESTMENT_HOUSES.map(([name, country, strength], i) => `<div class="rank-row">
+        <span class="rank-num num">${i + 1}</span>
+        <div class="group"><h3>${esc(name)} <span class="muted">· ${esc(country)}</span></h3><p class="note">${esc(strength)}</p></div>
+      </div>`).join("")}
+    </article>`;
 }
 
 /* ---------- Stuck tasks (Overview) ----------
@@ -774,7 +777,7 @@ function stuckItems(key) {
    keep their titles visible; waiting on someone else is not actionable
    today, so that whole group starts folded. Long groups fold their tail
    too, which keeps Overview short even on a bad week. */
-const STUCK_VISIBLE = { needsYou: 5, failed: 3 };
+const STUCK_VISIBLE = { needsYou: 10, failed: 4 };
 function stuckItem(x) {
   const meta = [x.chat, x.since ? `since ${fmtDate(x.since)}` : ""].filter(Boolean).join(" · ");
   return `<details class="stuck-item" data-fold="${esc(`task:${x.title}|${x.chat || ""}`)}">
@@ -819,30 +822,27 @@ function renderStuck() {
    short title row whose button jumps to the exact card, not the top of
    the tab. What stays on Overview is the glance, the due countdowns and
    Muse's stuck tasks, which don't live anywhere else. */
-function jumpButton(tab, anchor, label = "View", extra = "") {
-  return `<button class="btn btn-ghost jump-btn" type="button" data-goto="${esc(tab)}"${anchor ? ` data-anchor="${esc(anchor)}"` : ""}${extra}>${esc(label)}</button>`;
+function jumpButton(tab, anchor, label = "View") {
+  return `<button class="btn btn-ghost jump-btn" type="button" data-goto="${esc(tab)}"${anchor ? ` data-anchor="${esc(anchor)}"` : ""}>${esc(label)}</button>`;
 }
-/* The whole row is the button (Duy, 18/12/2026: a box that looks tappable
-   must be tappable across its whole area). The chevron replaces the old
-   small "View" pill so the row reads as one target, not two. */
-function jumpRow(title, metaHtml, tab, anchor, badgeHtml = "", extra = "") {
-  return `<button class="jump-row" type="button" data-goto="${esc(tab)}"${anchor ? ` data-anchor="${esc(anchor)}"` : ""}${extra}>
-    <span class="group jump-text"><span class="jump-title"><h3>${esc(title)}</h3>${badgeHtml}</span>${metaHtml ? `<span class="jump-meta">${metaHtml}</span>` : ""}</span>
-    <span class="jump-chevron" aria-hidden="true">›</span>
-  </button>`;
+function jumpRow(title, metaHtml, tab, anchor, badgeHtml = "") {
+  return `<div class="jump-row">
+    <div class="group jump-text"><div class="jump-title"><h3>${esc(title)}</h3>${badgeHtml}</div>${metaHtml ? `<p class="jump-meta">${metaHtml}</p>` : ""}</div>
+    ${jumpButton(tab, anchor)}
+  </div>`;
 }
 function homeRentals(active, urgent) {
-  const head = `<div class="section-head"><h2>Rentals</h2>${jumpButton("loans", active.length ? "rentals-out" : "rentals-items", "All rentals", ` data-loans-filter="all"`)}</div>`;
+  const head = `<div class="section-head"><h2>Rentals</h2>${jumpButton("loans", active.length ? "rentals-out" : "rentals-items", "All rentals")}</div>`;
   if (!urgent.length) {
     const next = active.filter((l) => daysUntil(l.dueDate) !== null)
       .sort((a, b) => daysUntil(a.dueDate) - daysUntil(b.dueDate))[0];
     const row = active.length
       ? jumpRow("Nothing due soon",
           `<span class="note">${active.length} item${active.length === 1 ? "" : "s"} out${next ? ` · next due in ${daysUntil(next.dueDate)}d (${fmtDate(next.dueDate)})` : ""}</span>`,
-          "loans", "rentals-out", "", ` data-loans-filter="all"`)
+          "loans", "rentals-out")
       : jumpRow("Nothing is rented out right now",
           `<span class="note">${state.items.length ? `${state.items.length} item${state.items.length === 1 ? "" : "s"} available` : "No items logged yet"}</span>`,
-          "loans", "rentals-items", "", ` data-loans-filter="all"`);
+          "loans", "rentals-items");
     return head + `<article class="card jump-list">${row}</article>`;
   }
   const shown = urgent.slice(0, 4);
@@ -850,53 +850,47 @@ function homeRentals(active, urgent) {
     const st = loanStatus(loan);
     return jumpRow(loan.itemName || itemName(loan.itemId),
       `<span class="note">${esc(loan.borrowerName || "No name saved")} · Due ${fmtDate(loan.dueDate)}</span>`,
-      "loans", loanAnchor(loan), `<span class="badge ${st.cls}">${esc(st.label)}</span>`, ` data-loans-filter="urgent"`);
+      "loans", loanAnchor(loan), `<span class="badge ${st.cls}">${esc(st.label)}</span>`);
   }).join("");
   const more = urgent.length > shown.length
-    ? jumpRow(`${urgent.length - shown.length} more due soon or overdue`, "", "loans", "rentals-urgent", "", ` data-loans-filter="urgent"`) : "";
+    ? jumpRow(`${urgent.length - shown.length} more due soon or overdue`, "", "loans", "rentals-out") : "";
   return head + `<article class="card jump-list">${rows}${more}</article>`;
+}
+function homeMovers(movers) {
+  const head = `<div class="section-head"><h2>Top movers</h2>${jumpButton("stock", "", "All stocks")}</div>`;
+  if (!movers.length) return head + emptyBox("No stock data yet.");
+  const rows = movers.map((s) => {
+    const chg = Number(s.changePct);
+    const up = Number.isFinite(chg) ? chg >= 0 : String(s.trend || "").toLowerCase() === "up";
+    const sentiment = String(s.sentiment || (up ? "Bullish" : "Bearish")).replace(/^Bull$/i, "Bullish").replace(/^Bear$/i, "Bearish");
+    return jumpRow(s.symbol || s.name || "Stock",
+      `<span class="price num">${money(s.price)}</span>${Number.isFinite(chg) ? ` <span class="${up ? "up" : "down"} num">${chg >= 0 ? "+" : ""}${chg.toFixed(2)}%</span>` : ""} <span class="note">${up ? "▲" : "▼"} ${esc(sentiment)}</span>`,
+      "stock", stockAnchor(s));
+  }).join("");
+  return head + `<article class="card jump-list">${rows}</article>`;
 }
 function renderHome() {
   const active = state.loans.filter((l) => !l.returnedAt && l.status !== "returned");
   const urgent = active.filter((l) => { const d = daysUntil(l.dueDate); return d !== null && d <= 2; })
     .sort((a, b) => daysUntil(a.dueDate) - daysUntil(b.dueDate));
+  const movers = [...stocksList()].sort((a, b) => Math.abs(Number(b.changePct) || 0) - Math.abs(Number(a.changePct) || 0)).slice(0, 3);
   const [needs, waiting, failed] = STUCK_GROUPS.map(([k]) => stuckItems(k).length);
   const tasks = !state.stuck ? "<strong>Tasks not summarized yet</strong>"
     : needs + waiting + failed === 0 ? "<strong>Nothing is stuck</strong>"
     : `<strong>${needs} task${needs === 1 ? " needs" : "s need"} you</strong> · ${waiting} waiting · ${failed} stuck`;
   const updated = state.stuck?.updatedAt ? ` · Tasks updated ${esc(fmtTime(state.stuck.updatedAt))}` : "";
-  /* Both glance lines are full-area buttons: the counts on them must open
-     exactly what they count. Tasks scroll to the stuck list below (it
-     lives only on Overview); rentals open the Rentals tab filtered to
-     the same due-soon/overdue set the line counts. The old "Top movers"
-     block was removed 20/12/2026: it only repeated the Stocks tab. */
   return `
-    <article class="card jump-list glance">
-      <button class="jump-row" type="button" data-goto="home" data-anchor="stuck-section">
-        <span class="group jump-text"><span class="glance-line">${tasks}</span></span>
-        <span class="jump-chevron" aria-hidden="true">›</span>
-      </button>
-      <button class="jump-row" type="button" data-goto="loans" data-anchor="${urgent.length ? "rentals-urgent" : "rentals-out"}" data-loans-filter="${urgent.length ? "urgent" : "all"}">
-        <span class="group jump-text"><span class="note"><span class="num">${active.length}</span> item${active.length === 1 ? "" : "s"} out · ${urgent.length ? `${urgent.length} due soon or overdue` : "nothing due soon"}${updated}</span></span>
-        <span class="jump-chevron" aria-hidden="true">›</span>
-      </button>
-    </article>
+    <div class="card glance"><div class="group">
+      <p class="glance-line">${tasks}</p>
+      <p class="note"><span class="num">${active.length}</span> item${active.length === 1 ? "" : "s"} out · ${urgent.length ? `${urgent.length} due soon or overdue` : "nothing due soon"}${updated}</p>
+    </div></div>
     ${homeRentals(active, urgent)}
-    <div class="section-head" id="stuck-section"><h2>Muse tasks that are stuck</h2></div>
+    <div class="section-head"><h2>Muse tasks that are stuck</h2></div>
     ${renderStuck()}
-    ${homeSubs()}`;
+    ${homeSubs()}
+    ${homeMovers(movers)}`;
 }
 function renderLoans() {
-  if (loansFilter === "urgent") {
-    const urgent = state.loans.filter((l) => !l.returnedAt && l.status !== "returned")
-      .filter((l) => { const d = daysUntil(l.dueDate); return d !== null && d <= 2; })
-      .sort((a, b) => daysUntil(a.dueDate) - daysUntil(b.dueDate));
-    return `
-    <div class="section-head" id="rentals-urgent"><h2>Due soon or overdue</h2><span class="badge warn">${urgent.length}</span></div>
-    <p class="note mt6-10">Only rentals due within 2 days or already overdue: the same set the Overview counts.</p>
-    ${urgent.length ? urgent.map(loanCard).join("") : emptyBox("Nothing is due soon or overdue right now.")}
-    <div class="row-actions"><button class="btn" type="button" data-loans-filter="all">Show all rentals</button></div>`;
-  }
   const active = state.loans.filter((l) => !l.returnedAt && l.status !== "returned");
   const history = state.loans.filter((l) => l.returnedAt || l.status === "returned");
   const items = state.items.map((item) => {
@@ -926,11 +920,7 @@ function renderDeals(tab, list, emptyText) {
 function renderStock() {
   const head = feedUpdatedNote();
   const stocks = stocksList();
-  /* Duy's own settled plan, stated once as context (20/12/2026). It is a
-     fact about his account, not advice, and it never changes with the
-     market numbers around it. */
-  const plan = `<article class="card"><p class="note">Roth IRA plan: $140/week, Tue + Thu. Target 86% stocks/REIT, 14% bonds.</p></article>`;
-  return head + plan + (stocks.length ? stocks.map(stockCard).join("") : emptyBox("No stock data yet. Snapshots will appear here once updated.")) + stockReference();
+  return head + (stocks.length ? stocks.map(stockCard).join("") : emptyBox("No stock data yet. Snapshots will appear here once updated.")) + stockReference();
 }
 
 /* ---------- Subscriptions ----------
@@ -940,10 +930,6 @@ function renderStock() {
    price or renewal stays visibly unknown: a guessed renewal day is worse
    than a blank, since Duy would trust it and still get charged. */
 let subsFilter = "all";
-/* Set by the Overview rows that count due-soon/overdue rentals, so the
-   tab opens showing exactly the set those rows counted. "all" is the
-   normal full tab. */
-let loansFilter = "all";
 const subsList = () => (Array.isArray(state.subs?.subscriptions) ? state.subs.subscriptions.filter((s) => s && s.name) : []);
 const subsPlanned = () => (Array.isArray(state.subs?.planned) ? state.subs.planned.filter((s) => s && s.name) : []);
 const monthlyOf = (s) => (typeof s.price === "number" && s.price > 0
@@ -1009,18 +995,14 @@ function homeSubs() {
   if (!all.length) return "";
   const soon = all.filter(subsSoon).sort((x, y) => daysUntil(x.renews) - daysUntil(y.renews));
   const review = all.filter((s) => s.status === "review");
-  /* Subscriptions live in the More tab since 20/12/2026 (no separate Subs
-     tab). The row must open More with the "soon" filter already applied,
-     so the cards it lands on are exactly the renewals it counts. */
   const row = soon.length
     ? jumpRow(`${soon[0].name} renews ${fmtDate(soon[0].renews)}`,
         `<span class="note">${typeof soon[0].price === "number" ? `${money(soon[0].price)}/${soon[0].cycle || "month"} · ` : ""}${soon.length} renewing in 30 days${review.length ? ` · ${review.length} to consider canceling` : ""}</span>`,
-        "more", `sub-${soon[0].id || soon[0].name}`,
-        soon[0].status === "review" ? `<span class="badge warn">Consider canceling</span>` : "",
-        ` data-subs-filter="soon"`)
+        "subs", `sub-${soon[0].id || soon[0].name}`,
+        soon[0].status === "review" ? `<span class="badge warn">Consider canceling</span>` : "")
     : jumpRow("Nothing renews in the next 30 days",
-        `<span class="note">${all.length} subscriptions tracked${review.length ? ` · ${review.length} to consider canceling` : ""}</span>`, "more", "more-subs", "", ` data-subs-filter="all"`);
-  return `<div class="section-head"><h2>Subscriptions</h2>${jumpButton("more", "more-subs", "All subscriptions", ` data-subs-filter="all"`)}</div>
+        `<span class="note">${all.length} subscriptions tracked${review.length ? ` · ${review.length} to consider canceling` : ""}</span>`, "subs", "");
+  return `<div class="section-head"><h2>Subscriptions</h2>${jumpButton("subs", "", "All subscriptions")}</div>
     <article class="card jump-list">${row}</article>`;
 }
 function renderMore() {
@@ -1030,13 +1012,38 @@ function renderMore() {
     <p class="note group mt6">${money(m.price)} · ${fmtTime(m.updatedAt || m.createdAt)}</p>
     ${url ? `<div class="row-actions"><a class="btn" href="${esc(url)}" target="_blank" rel="noopener noreferrer">Open listing</a></div>` : ""}</article>`; }).join("");
   return `
-    <div class="section-head" id="more-subs"><h2>Subscriptions</h2></div>
-    ${renderSubs()}
     <div class="section-head"><h2>Packages</h2></div>
     ${state.packages.length ? pkg : emptyBox("No packages posted yet.")}
     <div class="section-head"><h2>Marketplace</h2></div>
     ${state.marketplace.length ? mkt : emptyBox("No Marketplace listings posted yet.")}
     ${appLockCard()}`;
+}
+/* Owner-only build line: rendered only for the owner role (never the
+   renter portal), inside the signed-in app. APP_VERSION matches sw.js. */
+const APP_VERSION = "v26";
+function fmtOwnerTime(iso) {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "";
+  return d.toLocaleString("en-US", {
+    month: "short", day: "numeric", year: "numeric",
+    hour: "numeric", minute: "2-digit", hour12: true,
+  }).replace(/\s?(AM|PM)/i, (m) => m.trim().toLowerCase());
+}
+
+function renderOwnerMeta() {
+  const app = $("#app");
+  const existing = document.getElementById("ownerMeta");
+  if (state.role !== "owner" || !app || app.hidden) { if (existing) existing.remove(); return; }
+  let el = existing;
+  if (!el) {
+    el = document.createElement("footer");
+    el.id = "ownerMeta";
+    el.className = "owner-meta";
+    app.appendChild(el);
+  }
+  const ts = state.lastSyncAt || dataUpdatedAt();
+  const when = ts ? ` · Data updated ${fmtOwnerTime(ts)}` : "";
+  el.textContent = `${APP_VERSION}${when}`;
 }
 function renderAll() {
   if (state.role === "renter") {
@@ -1045,12 +1052,13 @@ function renderAll() {
     return;
   }
   const pages = { home: renderHome, loans: renderLoans, deals: () => renderDeals("deals", dealsList(), "No fast deals right now. New deals will appear here when they are worth a look."),
-    slow: () => renderDeals("slow", slowDealsList(), "No slow deals right now. They only show up at a deep enough price."), stock: renderStock, more: renderMore };
+    slow: () => renderDeals("slow", slowDealsList(), "No slow deals right now. They only show up at a deep enough price."), stock: renderStock, subs: renderSubs, more: renderMore };
   // A Firestore snapshot re-renders every tab, and that must not fold a
   // stuck task Duy is in the middle of reading.
   const openFolds = new Set($$('details[data-fold][open]').map((el) => el.dataset.fold));
   for (const [key, fn] of Object.entries(pages)) $(`[data-page="${key}"]`).innerHTML = fn();
   if (openFolds.size) $$('details[data-fold]').forEach((el) => { el.open = openFolds.has(el.dataset.fold); });
+  renderOwnerMeta();
 }
 let jumpTimer;
 function switchTab(tab, anchor = "") {
@@ -1201,28 +1209,11 @@ document.addEventListener("click", async (e) => {
   const sortBtn = e.target.closest("[data-sort-tab]");
   if (sortBtn) { setDealSort(sortBtn.dataset.sortTab, sortBtn.dataset.sortMode); renderAll(); return; }
   const subFilter = e.target.closest("[data-subs-filter]");
-  if (subFilter) {
-    subsFilter = subFilter.dataset.subsFilter; renderAll();
-    // An Overview row carries both a filter and a destination: apply the
-    // filter first, then land on the filtered card in the More tab.
-    if (subFilter.dataset.goto) switchTab(subFilter.dataset.goto, subFilter.dataset.anchor || "");
-    return;
-  }
-  const loanFilterBtn = e.target.closest("[data-loans-filter]:not([data-goto])");
-  if (loanFilterBtn) { loansFilter = loanFilterBtn.dataset.loansFilter; renderAll(); return; }
+  if (subFilter) { subsFilter = subFilter.dataset.subsFilter; renderAll(); return; }
   const goto = e.target.closest("[data-goto]");
-  if (goto) {
-    if (goto.dataset.loansFilter) { loansFilter = goto.dataset.loansFilter; renderAll(); }
-    switchTab(goto.dataset.goto, goto.dataset.anchor || "");
-    return;
-  }
+  if (goto) { switchTab(goto.dataset.goto, goto.dataset.anchor || ""); return; }
   const nav = e.target.closest(".nav-btn");
-  if (nav) {
-    // A direct tap on the Rentals tab means the whole tab, not a filter
-    // an Overview row left behind.
-    if (nav.dataset.tab === "loans" && loansFilter !== "all") { loansFilter = "all"; renderAll(); }
-    switchTab(nav.dataset.tab); return;
-  }
+  if (nav) { switchTab(nav.dataset.tab); return; }
   const lockBtn = e.target.closest("[data-lock]");
   if (lockBtn) { if (state.role === "owner") await handleLockAction(lockBtn.dataset.lock); return; }
   const btn = e.target.closest("[data-action]");

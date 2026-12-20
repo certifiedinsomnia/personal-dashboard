@@ -56,7 +56,7 @@ code{background:var(--line-soft);border-radius:6px;padding:1px 5px;font-size:12.
 .topbar #signOutBtn{flex:none}
 .main{flex:1;padding:14px var(--pad) calc(88px + env(safe-area-inset-bottom));text-align:left}
 .bottom-nav{position:fixed;left:50%;transform:translateX(-50%);bottom:0;width:min(560px,100%);z-index:6;
-  display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:4px;
+  display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:4px;
   background:var(--surface);border-top:1px solid var(--line);
   padding:8px 10px calc(8px + env(safe-area-inset-bottom))}
 /* Tabs are the Logistics pills: white with a hairline border and navy text,
@@ -90,22 +90,15 @@ code{background:var(--line-soft);border-radius:6px;padding:1px 5px;font-size:12.
 a{color:var(--navy);text-decoration:none;font-weight:600}
 .spark{display:block;width:100%;height:44px;margin-top:8px}
 .pe{font-weight:700;color:var(--navy)}
-/* Stocks "How to read this": folded by default, a plain summary row that
-   matches the stuck-task folds. The card inside keeps its own padding. */
-.ref-fold{margin-top:14px}
-.ref-fold > summary{display:flex;align-items:center;gap:10px;cursor:pointer;list-style:none;
-  min-height:44px;padding:11px 2px;text-align:left;-webkit-tap-highlight-color:transparent}
-.ref-fold > summary::-webkit-details-marker{display:none}
-.ref-fold-label{font-size:16px;font-weight:700;color:var(--navy)}
-.ref-fold > summary::after{content:"";flex:none;margin-left:auto;width:8px;height:8px;
-  border-right:2px solid var(--muted);border-bottom:2px solid var(--muted);
-  transform:rotate(-45deg);transition:transform .15s}
-.ref-fold[open] > summary::after{transform:rotate(45deg)}
+.rank-list{padding:4px 16px}
+.rank-row{display:grid;grid-template-columns:28px minmax(0,1fr);gap:10px;align-items:start;padding:11px 0;text-align:left}
+.rank-row + .rank-row{border-top:1px solid var(--line-soft)}
+.rank-num{display:inline-flex;align-items:center;justify-content:center;width:26px;height:26px;border-radius:999px;background:var(--chip);color:var(--navy);font-size:12.5px;font-weight:700}
 
 /* Buttons: navy pill for the primary action, white pill for the rest */
 .btn{display:inline-flex;align-items:center;justify-content:center;appearance:none;
   border:1px solid var(--line);background:var(--surface);color:var(--navy);
-  font-size:14px;font-weight:600;border-radius:999px;padding:9px 18px;min-height:44px;cursor:pointer}
+  font-size:14px;font-weight:600;border-radius:999px;padding:9px 18px;min-height:40px;cursor:pointer}
 .btn:active{transform:translateY(1px)}
 .btn[disabled]{opacity:.55;cursor:default}
 .btn-primary{background:var(--navy);border-color:var(--navy);color:#ffffff}
@@ -153,7 +146,7 @@ input:focus,select:focus,textarea:focus{border-color:var(--navy)}
 }
 @media (max-width:374px){
   .bottom-nav{grid-template-columns:repeat(3,minmax(0,1fr))}
-  .nav-btn{font-size:12.5px;min-height:44px}
+  .nav-btn{font-size:12.5px;min-height:40px}
   .main{padding-bottom:calc(128px + env(safe-area-inset-bottom))}
   .toast{bottom:calc(116px + env(safe-area-inset-bottom))}
 }
@@ -175,18 +168,11 @@ input:focus,select:focus,textarea:focus{border-color:var(--navy)}
 .jump-list{padding:4px 16px}
 .jump-row{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:10px;align-items:center;
   padding:11px 0;text-align:left}
-/* Overview rows are real <button>s since 20/12/2026: the whole row is the
-   tap target, so the button chrome has to disappear and the row needs a
-   full 44px-plus height and a visible pressed state. */
-button.jump-row{appearance:none;background:none;border:0;width:100%;min-height:48px;
-  font:inherit;color:inherit;cursor:pointer;-webkit-tap-highlight-color:transparent}
-button.jump-row:active{background:var(--line-soft)}
-.jump-chevron{color:var(--muted);font-size:20px;line-height:1;font-weight:400}
 .jump-row + .jump-row{border-top:1px solid var(--line-soft)}
 .jump-text{gap:4px;min-width:0}
 .jump-title{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 .jump-meta{display:flex;align-items:center;gap:7px;flex-wrap:wrap}
-.jump-btn{flex:none;padding:7px 14px;min-height:44px;font-size:13.5px}
+.jump-btn{flex:none;padding:7px 14px;min-height:36px;font-size:13.5px}
 .section-head .jump-btn{margin-left:auto}
 /* Group headings inside the stuck section sit closer to their list than a
    top-level section does: proximity says which list they belong to. */
@@ -210,7 +196,7 @@ button.jump-row:active{background:var(--line-soft)}
 .stuck-waiting > summary::-webkit-details-marker{display:none}
 .stuck-item > summary{padding:11px 0;min-height:44px}
 .stuck-title{font-size:14.5px;font-weight:650;line-height:1.35;min-width:0;overflow-wrap:anywhere}
-.stuck-title .note{font-weight:400}
+.stuck-title .note{font-weight:400;white-space:nowrap}
 /* Chevron built from borders, so no icon font and no inline style (the CSP
    blocks style attributes). It turns down while the row is open. */
 .stuck-item > summary::after,.stuck-more > summary::after,.stuck-waiting > summary::after{
@@ -267,9 +253,12 @@ button.refresh-btn,.topbar-actions button.refresh-btn{min-height:44px;padding:8p
 .sub-tile-label{font-size:13px;font-weight:650;color:var(--ink)}
 .sub-price{font-size:16px;font-weight:700;color:var(--navy);margin:6px 0 8px}
 .sub-renew-warn{font-size:13px;font-weight:650;color:var(--warn)}
-/* Six tabs share the bar (Subs moved into More, 20/12/2026), so the pills
-   trade padding for width before the labels start breaking mid-word. */
+/* Seven tabs now share the bar, so the pills trade padding for width
+   before the labels start breaking mid-word. */
 .bottom-nav{gap:3px;padding-left:6px;padding-right:6px}
 .nav-btn{padding:7px 1px;overflow-wrap:normal;word-break:normal}
 @media (max-width:430px){.nav-btn{font-size:11px}}
 @media (max-width:380px){.nav-btn{font-size:10.5px}}
+
+/* Owner-only build line (JS adds it inside the signed-in app only). */
+.owner-meta{font-size:9px;color:var(--muted);margin-top:20px;padding:0 4px 8px;text-align:left}
