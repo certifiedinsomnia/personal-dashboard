@@ -37,10 +37,11 @@ const TITLES = {
   deals: ["Deals", "Fast-moving deals worth a look"],
   slow: ["Slow Deals", "Slow watches, only deep prices"],
   stock: ["Stocks", "Trend and market sentiment"],
+  subs: ["Subscriptions", "What renews, and what to cancel"],
   more: ["More", "Packages, Marketplace, and settings"],
 };
 
-const state = { items: [], loans: [], deals: [], slowDeals: [], stocks: [], packages: [], marketplace: [], stuck: null, user: null, role: null, myRentals: [],
+const state = { items: [], loans: [], deals: [], slowDeals: [], stocks: [], packages: [], marketplace: [], stuck: null, subs: null, user: null, role: null, myRentals: [],
   feed: { deals: [], slowDeals: [], stocks: [] }, feedUpdatedAt: null, feedFromCache: false,
   firestoreFromCache: false, hasPendingWrites: false, lastSyncAt: null };
 /* Public feed fallback: data/feed.json ships with the static site and is
@@ -885,6 +886,7 @@ function renderHome() {
     ${homeRentals(active, urgent)}
     <div class="section-head"><h2>Muse tasks that are stuck</h2></div>
     ${renderStuck()}
+    ${homeSubs()}
     ${homeMovers(movers)}`;
 }
 function renderLoans() {
@@ -919,6 +921,89 @@ function renderStock() {
   const stocks = stocksList();
   return head + (stocks.length ? stocks.map(stockCard).join("") : emptyBox("No stock data yet. Snapshots will appear here once updated.")) + stockReference();
 }
+
+/* ---------- Subscriptions ----------
+   Duy asked for this on 19/12/2026 right after buying fal.ai Standard,
+   because auto-renewal is the whole risk. The list lives in Firestore
+   subscriptions/main, owner-only, never in the public shell. Unknown
+   price or renewal stays visibly unknown: a guessed renewal day is worse
+   than a blank, since Duy would trust it and still get charged. */
+let subsFilter = "all";
+const subsList = () => (Array.isArray(state.subs?.subscriptions) ? state.subs.subscriptions.filter((s) => s && s.name) : []);
+const subsPlanned = () => (Array.isArray(state.subs?.planned) ? state.subs.planned.filter((s) => s && s.name) : []);
+const monthlyOf = (s) => (typeof s.price === "number" && s.price > 0
+  ? (s.cycle === "month" ? s.price : s.cycle === "year" ? s.price / 12 : 0) : 0);
+const subsUnknown = (s) => !["lifetime", "free"].includes(s.status) && (typeof s.price !== "number" || !s.renews);
+const subsSoon = (s) => { const d = daysUntil(s.renews); return d !== null && d >= 0 && d <= 30; };
+const SUB_STATUS = { active: ["Active", "brand"], review: ["Consider canceling", "warn"],
+  lifetime: ["Lifetime", "up"], free: ["Free", "up"], planned: ["Not bought yet", ""] };
+function subsFiltered() {
+  const all = subsList();
+  if (subsFilter === "soon") return all.filter(subsSoon);
+  if (subsFilter === "review") return all.filter((s) => s.status === "review");
+  if (subsFilter === "unknown") return all.filter(subsUnknown);
+  if (subsFilter === "paid") return all.filter((s) => monthlyOf(s) > 0);
+  return all;
+}
+function subCard(s) {
+  const [label, cls] = SUB_STATUS[s.status] || ["Active", "brand"];
+  const price = s.cycle === "lifetime" ? "Lifetime, no renewal"
+    : s.status === "free" || s.price === 0 ? "Free"
+    : typeof s.price === "number" ? `${money(s.price)}/${s.cycle || "month"}` : "Price not recorded yet";
+  const d = daysUntil(s.renews);
+  const renews = s.renews
+    ? `Renews ${fmtDate(s.renews)}${s.renewalEstimated ? " (estimated from the purchase day)" : ""}${d !== null ? ` · ${d === 0 ? "today" : d > 0 ? `in ${d} day${d === 1 ? "" : "s"}` : `${-d} day${d === -1 ? "" : "s"} ago`}` : ""}`
+    : ["lifetime", "free"].includes(s.status) ? "Nothing to cancel" : "Renewal day not recorded yet";
+  const url = safeUrl(s.manageUrl);
+  return `<article class="card" id="sub-${esc(s.id || s.name)}">
+    <div class="row"><h3>${esc(s.name)}</h3><span class="badge ${cls}">${label}</span></div>
+    <p class="sub-price num">${esc(price)}</p>
+    <div class="group">
+      <p class="${s.status === "review" ? "sub-renew-warn" : "note"}">${esc(renews)}</p>
+      ${s.started ? `<p class="note">Started ${fmtDate(s.started)}</p>` : ""}
+      ${s.purpose ? `<p>${esc(s.purpose)}</p>` : ""}
+      ${s.note ? `<p class="note">${esc(s.note)}</p>` : ""}
+    </div>
+    ${url ? `<div class="row-actions"><a class="btn" href="${esc(url)}" target="_blank" rel="noopener noreferrer">${s.status === "planned" ? "See pricing" : "Manage or cancel"}</a></div>` : ""}
+  </article>`;
+}
+function renderSubs() {
+  if (!state.subs) return emptyBox("Muse hasn't written the subscription list yet.");
+  const all = subsList();
+  const paid = all.filter((s) => monthlyOf(s) > 0);
+  const monthly = paid.reduce((n, s) => n + monthlyOf(s), 0);
+  const soon = all.filter(subsSoon), review = all.filter((s) => s.status === "review"), unknown = all.filter(subsUnknown);
+  const tile = (key, value, label, sub) => `<button type="button" class="sub-tile${subsFilter === key ? " is-active" : ""}" data-subs-filter="${key}">
+      <span class="sub-tile-num num">${value}</span><span class="sub-tile-label">${label}</span><span class="note">${sub}</span></button>`;
+  const list = subsFiltered();
+  const titles = { all: "All subscriptions", paid: "Paid, price known", soon: "Renewing in 30 days",
+    review: "Consider canceling", unknown: "Details still unknown" };
+  return `
+    <div class="sub-tiles">
+      ${tile("paid", money(Math.round(monthly * 100) / 100) + "/mo", "Known monthly total", `${paid.length} of ${all.length} have a price`)}
+      ${tile("soon", soon.length, "Renewing in 30 days", soon.length ? soon.map((s) => esc(s.name)).join(", ") : "Nothing due soon")}
+      ${tile("review", review.length, "Consider canceling", review.length ? review.map((s) => esc(s.name)).join(", ") : "Nothing flagged")}
+      ${tile("unknown", unknown.length, "Details unknown", "Price or renewal missing")}
+    </div>
+    <div class="section-head"><h2>${titles[subsFilter]}</h2>${subsFilter !== "all" ? `<button class="btn btn-ghost jump-btn" type="button" data-subs-filter="all">Show all</button>` : ""}</div>
+    ${list.length ? list.map(subCard).join("") : emptyBox("Nothing in this group right now.")}
+    ${subsFilter === "all" && subsPlanned().length ? `<div class="section-head"><h2>Planned, not bought yet</h2></div>${subsPlanned().map(subCard).join("")}` : ""}`;
+}
+function homeSubs() {
+  const all = subsList();
+  if (!all.length) return "";
+  const soon = all.filter(subsSoon).sort((x, y) => daysUntil(x.renews) - daysUntil(y.renews));
+  const review = all.filter((s) => s.status === "review");
+  const row = soon.length
+    ? jumpRow(`${soon[0].name} renews ${fmtDate(soon[0].renews)}`,
+        `<span class="note">${typeof soon[0].price === "number" ? `${money(soon[0].price)}/${soon[0].cycle || "month"} · ` : ""}${soon.length} renewing in 30 days${review.length ? ` · ${review.length} to consider canceling` : ""}</span>`,
+        "subs", `sub-${soon[0].id || soon[0].name}`,
+        soon[0].status === "review" ? `<span class="badge warn">Consider canceling</span>` : "")
+    : jumpRow("Nothing renews in the next 30 days",
+        `<span class="note">${all.length} subscriptions tracked${review.length ? ` · ${review.length} to consider canceling` : ""}</span>`, "subs", "");
+  return `<div class="section-head"><h2>Subscriptions</h2>${jumpButton("subs", "", "All subscriptions")}</div>
+    <article class="card jump-list">${row}</article>`;
+}
 function renderMore() {
   const pkg = state.packages.map((p) => `<article class="card"><div class="row"><h3>${esc(p.title || p.tracking || "Packages")}</h3><span class="badge">${esc(p.status || "")}</span></div>
     <p class="note group mt6">${esc(p.carrier || "")} ${esc(p.tracking || "")} · ${fmtTime(p.updatedAt || p.createdAt)}</p></article>`).join("");
@@ -939,7 +1024,7 @@ function renderAll() {
     return;
   }
   const pages = { home: renderHome, loans: renderLoans, deals: () => renderDeals("deals", dealsList(), "No fast deals right now. New deals will appear here when they are worth a look."),
-    slow: () => renderDeals("slow", slowDealsList(), "No slow deals right now. They only show up at a deep enough price."), stock: renderStock, more: renderMore };
+    slow: () => renderDeals("slow", slowDealsList(), "No slow deals right now. They only show up at a deep enough price."), stock: renderStock, subs: renderSubs, more: renderMore };
   // A Firestore snapshot re-renders every tab, and that must not fold a
   // stuck task Duy is in the middle of reading.
   const openFolds = new Set($$('details[data-fold][open]').map((el) => el.dataset.fold));
@@ -1094,6 +1179,8 @@ function loanForm(loan = {}, presetItemId = "") {
 document.addEventListener("click", async (e) => {
   const sortBtn = e.target.closest("[data-sort-tab]");
   if (sortBtn) { setDealSort(sortBtn.dataset.sortTab, sortBtn.dataset.sortMode); renderAll(); return; }
+  const subFilter = e.target.closest("[data-subs-filter]");
+  if (subFilter) { subsFilter = subFilter.dataset.subsFilter; renderAll(); return; }
   const goto = e.target.closest("[data-goto]");
   if (goto) { switchTab(goto.dataset.goto, goto.dataset.anchor || ""); return; }
   const nav = e.target.closest(".nav-btn");
@@ -1143,6 +1230,13 @@ function listen(collectionName, key, orderField = "createdAt", max = 100) {
   }, () => { if (navigator.onLine) toast("Could not load data. Check the Firestore rules."); updateConnectionBar(); });
 }
 
+function listenSubs() {
+  return fs.onSnapshot(fs.doc(db, "subscriptions", "main"), (snap) => {
+    try { state.subs = snap.exists() ? JSON.parse(snap.data().payload || "null") : null; }
+    catch { state.subs = null; }
+    renderAll();
+  }, () => { state.subs = null; });
+}
 function listenStuck() {
   return fs.onSnapshot(fs.doc(db, "stuckSummary", "main"), (snap) => {
     try { state.stuck = snap.exists() ? JSON.parse(snap.data().payload || "null") : null; }
@@ -1333,7 +1427,7 @@ async function boot() {
       unsubs = [
         listen("items", "items"), listen("loans", "loans"), listen("deals", "deals", "createdAt", 300),
         listen("slowDeals", "slowDeals", "createdAt", 300), listen("stockSnapshots", "stocks", "updatedAt"),
-        listen("packages", "packages"), listen("marketplace", "marketplace"), listenStuck(),
+        listen("packages", "packages"), listen("marketplace", "marketplace"), listenStuck(), listenSubs(),
       ];
     };
     stopDataFn = () => { unsubs.forEach((u) => u()); unsubs = []; };

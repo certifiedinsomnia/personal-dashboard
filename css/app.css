@@ -56,7 +56,7 @@ code{background:var(--line-soft);border-radius:6px;padding:1px 5px;font-size:12.
 .topbar #signOutBtn{flex:none}
 .main{flex:1;padding:14px var(--pad) calc(88px + env(safe-area-inset-bottom));text-align:left}
 .bottom-nav{position:fixed;left:50%;transform:translateX(-50%);bottom:0;width:min(560px,100%);z-index:6;
-  display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:4px;
+  display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:4px;
   background:var(--surface);border-top:1px solid var(--line);
   padding:8px 10px calc(8px + env(safe-area-inset-bottom))}
 /* Tabs are the Logistics pills: white with a hairline border and navy text,
@@ -241,3 +241,21 @@ button.refresh-btn,.topbar-actions button.refresh-btn{min-height:44px;padding:8p
   padding:12px 14px;font-size:13px;text-align:left;opacity:0;pointer-events:none;
   box-shadow:0 8px 28px rgba(28,29,43,.14);transition:opacity .2s,transform .2s}
 .refresh-note.show{opacity:1;transform:translateX(-50%) translateY(0)}
+
+/* Subscriptions: four tappable tiles that filter the list below them, so
+   the number on a tile always matches the cards it opens. */
+.sub-tiles{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:6px}
+.sub-tile{appearance:none;text-align:left;background:var(--surface);border:1px solid var(--line);
+  border-radius:var(--radius);padding:14px 16px;cursor:pointer;display:flex;flex-direction:column;gap:3px;min-height:88px}
+.sub-tile:active{transform:translateY(1px)}
+.sub-tile.is-active{border-color:var(--navy);outline:2px solid var(--navy);outline-offset:-1px}
+.sub-tile-num{font-size:20px;font-weight:750;color:var(--navy);letter-spacing:-.01em}
+.sub-tile-label{font-size:13px;font-weight:650;color:var(--ink)}
+.sub-price{font-size:16px;font-weight:700;color:var(--navy);margin:6px 0 8px}
+.sub-renew-warn{font-size:13px;font-weight:650;color:var(--warn)}
+/* Seven tabs now share the bar, so the pills trade padding for width
+   before the labels start breaking mid-word. */
+.bottom-nav{gap:3px;padding-left:6px;padding-right:6px}
+.nav-btn{padding:7px 1px;overflow-wrap:normal;word-break:normal}
+@media (max-width:430px){.nav-btn{font-size:11px}}
+@media (max-width:380px){.nav-btn{font-size:10.5px}}
